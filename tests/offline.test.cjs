@@ -1491,3 +1491,60 @@ test("別タブとの原文比較は空白の差も検出し、直前取得・�
   await select();
   assert.deepEqual(JSON.parse(await stored()), { "day1:main-stage:artist-a:10:00": 1, "day1:main-stage:artist-a:11:00": 1 });
 });
+
+test("版27からの更新失敗時は旧一覧を維持し、再試行後は取込と4種類の設定をオフラインで復元する", async t => {
+  const builtin = rangeEvent("builtin", null);
+  const imported = rangeEvent("upgrade", null);
+  const overrides = rangeCatalog(builtin);
+  const worker = read("sw.js").toString();
+  const version = worker.match(/const VERSION = "(\d+)"/)[1];
+  const library = "js/shared/event-library.js";
+  // 版27の格納キーを照合しない読込だけを再現し、新旧シェルを一覧の表示で区別する。
+  overrides.set("sw.js", worker.replace(`VERSION = "${version}"`, 'VERSION = "27"'));
+  overrides.set(library, read(library).toString().replace(" || displayData.event.key !== key", ""));
+  const { page, base } = await rangePage(t, overrides, "allow", { [library]: "public, max-age=600" });
+  await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
+  const previous = await activeCache(page);
+  assert.ok(previous.endsWith(":27:a"));
+  const saved = {
+    "morimori.custom-event.upgrade": JSON.stringify(imported),
+    "morimori.custom-event.other": JSON.stringify(rangeEvent("mismatch", null)),
+    gg_fes_acts_upgrade: '{ "day1:main-stage:artist-a:10:00": 1 }',
+    morimori_adjustments_upgrade: JSON.stringify({ acts: { [firstAdjustment]: { startOffset: 5 } }, stages: {} }),
+    morimori_manual_upgrade: JSON.stringify([personalEntry("a", "旧予定", "12:00", "12:30")]),
+    morimori_memos_upgrade: JSON.stringify([personalEntry("b", "旧メモ", "13:00", "13:30")]),
+  };
+  await page.evaluate(values => { Object.assign(localStorage, values); }, saved);
+  overrides.delete("sw.js");
+  overrides.delete(library);
+  const originalCatalog = overrides.get("data/event-catalog.json");
+  overrides.set("data/event-catalog.json", '{"events":[]}');
+  assert.ok(Number(version) > 27);
+  assert.equal(await updateWorker(page), "redundant");
+  assert.equal(await activeCache(page), previous);
+  await page.context().setOffline(true);
+  await page.reload();
+  const names = page.locator("#imported-events h3");
+  assert.deepEqual((await names.allTextContents()).sort(), ["mismatch", "upgrade"]);
+  await page.locator("#builtin-events a").click();
+  await checkTimetable(page, builtin);
+
+  overrides.set("data/event-catalog.json", originalCatalog);
+  await page.context().setOffline(false);
+  assert.equal(await updateWorker(page), "activated");
+  assert.ok((await activeCache(page)).endsWith(`:${version}:a`));
+  await page.context().setOffline(true);
+  await page.goto(base + "events.html");
+  assert.deepEqual(await names.allTextContents(), ["upgrade"]);
+  await page.locator("#imported-events a").click();
+  await checkTimetable(page, imported);
+  await page.reload();
+  await checkTimetable(page, imported);
+  const act = page.locator("#stage-columns .cursor-pointer").first();
+  assert.equal(await act.locator(".fa-star").count(), 1);
+  assert.match(await act.textContent(), /10:05-10:25/);
+  await page.locator("#stage-columns").getByText("旧予定", { exact: true }).waitFor();
+  await page.locator("#tab-memos").click();
+  await page.locator("#schedule-memo-list").getByText("旧メモ", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), saved);
+});
