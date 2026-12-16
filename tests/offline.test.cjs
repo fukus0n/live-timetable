@@ -895,3 +895,130 @@ test("旧検証JSの有効期限内に正常に移行した後も不正な timeR
   await page.reload();
   await checkTimetable(page, original);
 });
+
+async function adjustmentPage(t) {
+  const data = rangeEvent("adjust-test");
+  const slots = data.schedule.day1["main-stage"];
+  slots.push({ ...slots[0], start: "11:00", end: "11:25" });
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const key = "morimori_adjustments_adjust-test";
+  const open = async raw => {
+    await page.evaluate(([key, raw]) => localStorage.setItem(key, raw), [key, raw]);
+    await page.goto(base + "?event=adjust-test");
+    await checkTimetable(page, data);
+    await page.locator("#schedule-adjust-toggle").click();
+  };
+  return {
+    page, key, open,
+    cards: page.locator("#stage-columns .cursor-pointer"),
+    stage: page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }),
+    stored: () => page.evaluate(key => localStorage.getItem(key), key),
+    reload: async () => { await page.reload(); await checkTimetable(page, data); },
+  };
+}
+
+test("調整辞書の片方が配列なら両方の変更を拒否し、原文と操作前の状態を保つ", async t => {
+  const { page, open, cards, stage, stored, reload } = await adjustmentPage(t);
+  const memory = () => page.evaluate(async () => {
+    const { acts, stages } = (await import("./js/timetable/model.js")).state.scheduleAdjustments;
+    // 配列をJSONにすると失われる文字列キーも比較する。
+    return [acts, stages].map(value => [Array.isArray(value), Object.entries(value)]);
+  });
+  const existing = { "day1:main-stage:artist-a:10:0:10:25": { startOffset: 1 } };
+  for (const saved of [
+    { acts: [], stages: {} }, { acts: [{ old: 1 }], stages: {} },
+    { acts: existing, stages: [] }, { acts: existing, stages: [{ old: 2 }] },
+  ]) {
+    const raw = JSON.stringify(saved, null, 2);
+    await open(raw);
+    const before = await cards.allTextContents();
+    assert.equal(before.length, 2);
+    assert.match(before[0], Array.isArray(saved.acts) ? /10:00-10:25/ : /10:01-10:25/);
+    assert.match(before[1], /11:00-11:25/);
+    const expected = [saved.acts, saved.stages].map(value => [Array.isArray(value), Object.entries(value)]);
+    const unchanged = async () => {
+      assert.equal(await stored(), raw);
+      assert.deepEqual(await memory(), expected);
+      assert.deepEqual(await cards.allTextContents(), before);
+    };
+    await unchanged();
+    const reject = async selector => {
+      await page.locator(selector).click();
+      const alert = page.locator("#custom-alert.opacity-100");
+      assert.match(await alert.innerText(), /調整内容を保存できませんでした/);
+      await alert.locator('[data-action="dismissAlert"]').dispatchEvent("click");
+      await unchanged();
+    };
+    await stage.click();
+    await reject('[data-action="shiftStageSchedule"][data-value="5"]');
+    await reject("#stage-adjustment-cancel");
+    page.once("dialog", dialog => dialog.accept());
+    await reject('[data-action="clearStageAdjustments"]');
+    await page.locator('button[data-action="closeStageAdjustment"]').click();
+    await cards.first().click();
+    await page.locator("#act-adjustment-start").fill("10:03");
+    await reject('#act-adjustment-modal [type="submit"]');
+    await reject("#act-adjustment-cancel");
+    await reject('[data-action="clearActAdjustment"]');
+    await reload();
+    await unchanged();
+  }
+  const raw = await stored();
+  await page.locator("#schedule-adjust-toggle").click();
+  await cards.first().click();
+  await page.locator("#act-adjustment-cancel").click();
+  await page.locator('button[data-action="closeActAdjustment"]').click();
+  await page.locator("#schedule-adjust-toggle").click();
+  await cards.first().click();
+  await page.locator("#tab-memos").click();
+  await page.getByRole("button", { name: "＋予定を追加" }).click();
+  await page.locator("#manual-entry-name").fill("集合");
+  await page.locator("#manual-entry-modal").getByRole("button", { name: "保存" }).click();
+  await reload();
+  assert.equal(await stored(), raw);
+  assert.equal(await cards.first().locator(".fa-star").count(), 1);
+  await page.locator("#tab-memos").click();
+  await page.locator("#schedule-memo-list").getByText("集合").waitFor();
+});
+
+test("調整辞書の書込例外後に再試行でき、ステージ中止と取消でも他の項目を保つ", async t => {
+  const { page, key, open, cards, stage, stored, reload } = await adjustmentPage(t);
+  const saved = {
+    acts: { "day1:main-stage:artist-a:10:0:10:24": { cancelled: true }, unknown: { old: true } },
+    stages: { "day2:main-stage": { cancelled: true }, "day1:other": { cancelled: true } },
+  };
+  const raw = JSON.stringify(saved, null, 2);
+  await open(raw);
+  await page.evaluate(key => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (name !== key) return setItem.call(this, name, value);
+      Storage.prototype.setItem = setItem;
+      throw new DOMException("test", "QuotaExceededError");
+    };
+  }, key);
+  await cards.first().click();
+  await page.locator("#act-adjustment-start").fill("10:03");
+  const save = page.locator('#act-adjustment-modal [type="submit"]');
+  await save.click();
+  assert.match(await page.locator("#custom-alert.opacity-100").innerText(), /保存できませんでした/);
+  assert.equal(await stored(), raw);
+  assert.match(await cards.first().textContent(), /10:00-10:25/);
+  assert.deepEqual(await page.evaluate(async () =>
+    (await import("./js/timetable/model.js")).state.scheduleAdjustments), saved);
+  await save.click();
+  saved.acts["day1:main-stage:artist-a:10:0:10:25"] = { startOffset: 3, endOffset: 0, cancelled: false };
+  assert.deepEqual(JSON.parse(await stored()), saved);
+  await reload();
+  assert.match(await cards.first().textContent(), /10:03-10:25/);
+  for (const cancelled of [true, false]) {
+    await page.locator("#schedule-adjust-toggle").click();
+    await stage.click();
+    await page.locator("#stage-adjustment-cancel").click();
+    saved.stages["day1:main-stage"] = { cancelled };
+    await reload();
+    assert.deepEqual(JSON.parse(await stored()), saved);
+    assert.match(await cards.first().textContent(), /10:03-10:25/);
+    assert.deepEqual(await cards.locator(".slot-status").allTextContents(), cancelled ? ["中止", "中止"] : ["変更"]);
+  }
+});

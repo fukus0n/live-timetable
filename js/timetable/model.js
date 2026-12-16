@@ -36,6 +36,13 @@ export function getStageAdjustment(dayKey, stageId) {
   };
 }
 export function saveScheduleAdjustments() {
+  // 配列の文字列キーはJSONに残らない。調整は両方の辞書をまとめて保存する。
+  const { acts, stages } = state.scheduleAdjustments;
+  if (Array.isArray(acts) || Array.isArray(stages)) {
+    state.scheduleAdjustments = JSON.parse(savedAdjustmentState);
+    showToast("保存済みの調整データの形式が不正なため、調整内容を保存できませんでした。");
+    return false;
+  }
   try {
     const serialized = JSON.stringify(state.scheduleAdjustments);
     localStorage.setItem(state.scheduleAdjustmentStorageKey, serialized);
