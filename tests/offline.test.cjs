@@ -584,7 +584,10 @@ test("手入力と予定メモのIDが一致していても種類ごとに追加
       assert.equal(dialog.message(), "この予定を削除しますか？");
       await (accept ? dialog.accept() : dialog.dismiss());
       await click;
-      if (accept) expected[i] = JSON.stringify([otherDay]);
+      if (accept) {
+        await modal.waitFor({ state: "hidden" });
+        expected[i] = JSON.stringify([otherDay]);
+      }
       assert.equal(await modal.isVisible(), !accept);
       assert.deepEqual(await stored(), expected);
     }
@@ -1094,6 +1097,7 @@ test("ステージ一括移動で文字列の分差を数値加算し、書込�
   assert.deepEqual(JSON.parse(await stored()), saved);
   page.once("dialog", dialog => dialog.accept());
   await page.locator('[data-action="clearStageAdjustments"]').click();
+  await page.locator("#custom-alert.opacity-100").filter({ hasText: "ステージの調整を解除しました" }).waitFor();
   await reload();
   await checkTimes("10:00-10:25", "11:00-11:25");
   assert.equal(JSON.parse(await stored()).acts[firstAdjustment], undefined);
@@ -1254,3 +1258,236 @@ for (const failed of ["stars", "adjustments", "manual", "memos"]) {
     assert.deepEqual(await settings(), added);
   });
 }
+
+async function settingTabs(t, key, initial = null) {
+  const data = rangeEvent("tabs");
+  const slots = data.schedule.day1["main-stage"];
+  slots.push({ ...slots[0], start: "11:00", end: "11:25" });
+  const other = rangeEvent("other");
+  const base = await startServer(t, rangeCatalog(data, other));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  context.setDefaultTimeout(10000);
+  const a = await context.newPage();
+  const b = await context.newPage();
+  if (initial !== null) {
+    await a.goto(base + "events.html");
+    await a.evaluate(([key, raw]) => localStorage.setItem(key, raw), [key, initial]);
+  }
+  await b.addInitScript(key => {
+    const { setItem } = Storage.prototype;
+    window.writes = 0;
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) window.writes++;
+      return setItem.call(this, name, value);
+    };
+  }, key);
+  for (const page of [a, b]) {
+    await page.goto(base + "?event=tabs");
+    await checkTimetable(page, data);
+  }
+  const stored = () => a.evaluate(key => localStorage.getItem(key), key);
+  const checkConflict = async raw => {
+    const alert = b.locator("#custom-alert.opacity-100");
+    await alert.waitFor();
+    assert.equal(await b.evaluate(() => window.writes), 0);
+    assert.equal(await stored(), raw);
+    assert.match(await alert.innerText(), /別のタブ.*保存.*再読み込み.*お試し/);
+    assert.ok(await alert.evaluate(el => +getComputedStyle(el).zIndex >
+      +getComputedStyle(document.getElementById("manual-entry-modal")).zIndex));
+  };
+  const reload = async () => {
+    await b.reload();
+    await checkTimetable(b, data);
+  };
+  return { a, b, base, other, stored, checkConflict, reload };
+}
+
+test("別タブの★を別枠・同枠の操作から守り、別種類・別イベントと再読込後の保存を許可する", async t => {
+  const { a, b, base, other, stored, checkConflict, reload } = await settingTabs(t, "gg_fes_acts_tabs");
+  const acts = page => page.locator("#stage-columns .cursor-pointer");
+  await acts(a).first().click();
+  const raw = await stored();
+  const first = { "day1:main-stage:artist-a:10:00": 1 };
+  assert.deepEqual(JSON.parse(raw), first);
+  for (const index of [1, 0]) {
+    await acts(b).nth(index).click();
+    await checkConflict(raw);
+    assert.equal(await b.locator("#stage-columns .fa-star").count(), 0);
+  }
+  await b.getByRole("button", { name: "+追加", exact: true }).click();
+  await b.locator("#manual-entry-name").fill("別種類");
+  await b.locator('#manual-entry-modal [type="submit"]').click();
+  assert.equal(await b.evaluate(() => JSON.parse(localStorage.morimori_manual_tabs)[0].name), "別種類");
+  await reload();
+  assert.equal(await acts(b).first().locator(".fa-star").count(), 1);
+  await acts(b).nth(1).click();
+  await acts(b).nth(1).click();
+  const both = await stored();
+  assert.deepEqual(JSON.parse(both), { ...first, "day1:main-stage:artist-a:11:00": 2 });
+  await b.goto(base + "?event=other");
+  await checkTimetable(b, other);
+  await acts(b).first().click();
+  assert.deepEqual(await b.evaluate(() => JSON.parse(localStorage.gg_fes_acts_other)), first);
+  assert.equal(await stored(), both);
+});
+
+test("別タブの調整を保ち、保存できなかった変更はフォームだけに残す", async t => {
+  const { a, b, stored, checkConflict, reload } = await settingTabs(t, "morimori_adjustments_tabs");
+  const acts = page => page.locator("#stage-columns .cursor-pointer");
+  for (const [page, index, start] of [[b, 1, "11:05"], [a, 0, "10:05"]]) {
+    await page.locator("#schedule-adjust-toggle").click();
+    await acts(page).nth(index).click();
+    await page.locator("#act-adjustment-start").fill(start);
+  }
+  await a.locator('#act-adjustment-modal [type="submit"]').click();
+  const raw = await stored();
+  assert.equal(JSON.parse(raw).acts[firstAdjustment].startOffset, 5);
+  await b.locator('#act-adjustment-modal [type="submit"]').click();
+  await checkConflict(raw);
+  assert.equal(await b.locator("#act-adjustment-modal").isVisible(), true);
+  assert.equal(await b.locator("#act-adjustment-start").inputValue(), "11:05");
+  assert.deepEqual(await b.evaluate(async () =>
+    (await import("./js/timetable/model.js")).state.scheduleAdjustments), { acts: {}, stages: {} });
+  assert.match(await acts(b).nth(1).textContent(), /11:00-11:25/);
+  await reload();
+  assert.match(await acts(b).first().textContent(), /10:05-10:25/);
+});
+
+async function fillPersonalDraft(page, kind, name, existing) {
+  const { tab, cards, add } = personalViews[kind];
+  await page.locator(tab).click();
+  if (existing) await page.locator(cards).getByText(existing, { exact: true }).click();
+  else await page.getByRole("button", { name: add, exact: true }).click();
+  await page.locator("#manual-entry-name").fill(name);
+  await page.locator("#manual-entry-start").fill("12:05");
+  await page.locator("#manual-entry-end").fill("12:30");
+  await page.locator("#manual-entry-note").fill("入力中の本文");
+}
+
+async function checkPersonalDraft(page, name) {
+  assert.equal(await page.locator("#manual-entry-modal").isVisible(), true);
+  assert.equal(await page.locator("#manual-entry-name").inputValue(), name);
+  assert.equal(await page.locator("#manual-entry-start").inputValue(), "12:05");
+  assert.equal(await page.locator("#manual-entry-end").inputValue(), "12:30");
+  assert.equal(await page.locator("#manual-entry-note").inputValue(), "入力中の本文");
+}
+
+const submitPersonal = page => page.locator('#manual-entry-modal [type="submit"]').click();
+for (const kind of ["manual", "memos"]) {
+  test(`別タブの予定を守り、追加中・編集中の入力を残し、再読込後に更新できる（${kind}）`, async t => {
+    const { a, b, stored, checkConflict, reload } = await settingTabs(t, `morimori_${kind}_tabs`);
+    for (const [existing, name] of [[null, "先に追加"], ["先に追加", "先に更新"]]) {
+      await fillPersonalDraft(b, kind, "下書き", existing);
+      await fillPersonalDraft(a, kind, name, existing);
+      await submitPersonal(a);
+      const raw = await stored();
+      assert.equal(JSON.parse(raw)[0].name, name);
+      await submitPersonal(b);
+      await checkConflict(raw);
+      await checkPersonalDraft(b, "下書き");
+      assert.equal(await b.locator(personalViews[kind].cards).getByText("下書き").count(), 0);
+      await reload();
+    }
+    await fillPersonalDraft(b, kind, "再編集", "先に更新");
+    await submitPersonal(b);
+    assert.equal(JSON.parse(await stored())[0].name, "再編集");
+  });
+}
+
+test("別タブで削除した予定メモやキーを古い編集で復活させない", async t => {
+  const key = "morimori_memos_tabs";
+  const initial = JSON.stringify([personalEntry("id", "旧予定", "10:00", "10:25")]);
+  const { a, b, stored, checkConflict, reload } = await settingTabs(t, key, initial);
+  await fillPersonalDraft(b, "memos", "未保存", "旧予定");
+  await fillPersonalDraft(a, "memos", "削除対象", "旧予定");
+  a.once("dialog", dialog => dialog.accept());
+  await a.locator("#manual-entry-delete").click();
+  await a.locator("#manual-entry-modal").waitFor({ state: "hidden" });
+  assert.equal(await stored(), "[]");
+  await submitPersonal(b);
+  await checkConflict("[]");
+  await checkPersonalDraft(b, "未保存");
+  await a.evaluate(key => localStorage.removeItem(key), key);
+  await submitPersonal(b);
+  await checkConflict(null);
+  await checkPersonalDraft(b, "未保存");
+  await reload();
+  await b.locator("#tab-memos").click();
+  assert.equal(await b.locator("#schedule-memo-list button").count(), 0);
+});
+
+async function acceptAfterChange(page, selector, change) {
+  const pending = page.waitForEvent("dialog");
+  const click = page.locator(selector).click();
+  const dialog = await pending;
+  try {
+    return await change();
+  } finally {
+    await dialog.accept();
+    await click;
+  }
+}
+
+test("削除確認中に別タブが同じIDの予定メモを更新したら承認後も保存しない", async t => {
+  const initial = JSON.stringify([personalEntry("id", "旧予定", "10:00", "10:25")]);
+  const { a, b, stored, checkConflict } = await settingTabs(t, "morimori_memos_tabs", initial);
+  await fillPersonalDraft(b, "memos", "未保存", "旧予定");
+  await fillPersonalDraft(a, "memos", "最新", "旧予定");
+  const raw = await acceptAfterChange(b, "#manual-entry-delete", async () => {
+    await submitPersonal(a);
+    return stored();
+  });
+  assert.equal(JSON.parse(raw)[0].name, "最新");
+  await checkConflict(raw);
+  await checkPersonalDraft(b, "未保存");
+});
+
+test("ステージ一括解除の確認中に別タブが保存した調整を承認後も保つ", async t => {
+  const initial = { acts: { [firstAdjustment]: { startOffset: 5 } }, stages: {} };
+  const { a, b, stored, checkConflict } = await settingTabs(t, "morimori_adjustments_tabs", JSON.stringify(initial));
+  for (const page of [a, b]) await page.locator("#schedule-adjust-toggle").click();
+  await b.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  await a.locator("#stage-columns .cursor-pointer").nth(1).click();
+  await a.locator("#act-adjustment-start").fill("11:05");
+  const raw = await acceptAfterChange(b, '[data-action="clearStageAdjustments"]', async () => {
+    await a.locator('#act-adjustment-modal [type="submit"]').click();
+    return stored();
+  });
+  assert.equal(JSON.parse(raw).acts[secondAdjustment].startOffset, 5);
+  await checkConflict(raw);
+  assert.deepEqual(await b.evaluate(async () =>
+    (await import("./js/timetable/model.js")).state.scheduleAdjustments), initial);
+});
+
+test("別タブとの原文比較は空白の差も検出し、直前取得・書込例外後も旧★を失わず再試行できる", async t => {
+  const key = "gg_fes_acts_tabs";
+  const raw = '{ "d1_0_artist-a_100": 1 }';
+  const { a, b, stored, checkConflict } = await settingTabs(t, key, raw);
+  const select = () => b.locator("#stage-columns .cursor-pointer").nth(1).click();
+  const changed = JSON.stringify(JSON.parse(raw));
+  await a.evaluate(([key, value]) => localStorage.setItem(key, value), [key, changed]);
+  await select();
+  await checkConflict(changed);
+  await a.evaluate(([key, value]) => localStorage.setItem(key, value), [key, raw]);
+  for (const method of ["getItem", "setItem"]) {
+    await b.evaluate(([key, method]) => {
+      const original = Storage.prototype[method];
+      Storage.prototype[method] = function (name, ...args) {
+        if (name === key) {
+          Storage.prototype[method] = original;
+          throw new DOMException("test", method === "getItem" ? "SecurityError" : "QuotaExceededError");
+        }
+        return original.call(this, name, ...args);
+      };
+    }, [key, method]);
+    await select();
+    assert.equal(await stored(), raw);
+    assert.equal(await b.evaluate(() => window.writes), 0);
+    assert.match(await b.locator("#custom-alert.opacity-100").innerText(), method === "getItem" ? /確認できなかった/ : /空き容量/);
+    assert.equal(await b.locator("#stage-columns .fa-star").count(), 1);
+  }
+  await select();
+  assert.deepEqual(JSON.parse(await stored()), { "day1:main-stage:artist-a:10:00": 1, "day1:main-stage:artist-a:11:00": 1 });
+});
