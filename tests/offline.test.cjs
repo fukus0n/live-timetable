@@ -361,6 +361,129 @@ function rangeCatalog(...events) {
   ]);
 }
 
+test("取込の同キーに原文があれば、読めない保存値でも置換を確認する", async t => {
+  const { page, base } = await rangePage(t, new Map());
+  const key = "test-replace";
+  const storageKey = "morimori.custom-event." + key;
+  const replacement = rangeEvent(key, customRange);
+  replacement.event.name = "置換後のイベント";
+  const originals = [
+    ["構文不正", "{"],
+    ["空文字", ""],
+    ["検証不合格", JSON.stringify(rangeEvent(key, true))],
+    ["格納キーと本文キーの不一致", JSON.stringify(rangeEvent("other-key", null))],
+    ["正常値", JSON.stringify(rangeEvent(key, null), null, 2)],
+  ];
+  const untouched = [
+    ["morimori.custom-event.other-import", JSON.stringify(rangeEvent("other-import", null))],
+    [`gg_fes_acts_${key}`, "{ }"],
+    [`morimori_adjustments_${key}`, "{ }"],
+    [`morimori_manual_${key}`, "[ ]"],
+    [`morimori_memos_${key}`, "[ ]"],
+  ];
+  const storedValues = () => page.evaluate(keys => keys.map(key => localStorage.getItem(key)),
+    [storageKey, ...untouched.map(([key]) => key)]);
+  let dialogs = 0;
+  page.on("dialog", () => { dialogs += 1; });
+
+  for (const [label, raw] of originals) {
+    await page.evaluate(entries => entries.forEach(([key, value]) => localStorage.setItem(key, value)),
+      [[storageKey, raw], ...untouched]);
+    await page.goto(base + "events.html");
+    const untouchedValues = untouched.map(([, value]) => value);
+    for (const accept of [false, true]) {
+      const beforeDialogs = dialogs;
+      const pending = page.waitForEvent("dialog");
+      const upload = importEvent(page, replacement);
+      const dialog = await pending;
+      assert.equal(dialog.type(), "confirm", label);
+      assert.ok(dialog.message().includes(key), label);
+      await (accept ? dialog.accept() : dialog.dismiss());
+      await upload;
+      if (accept) await page.locator("#import-message").filter({ hasText: "追加しました" }).waitFor();
+      assert.equal(dialogs, beforeDialogs + 1, label);
+      assert.deepEqual(await storedValues(), [accept ? JSON.stringify(replacement) : raw, ...untouchedValues], label);
+    }
+
+    const card = page.locator("#imported-events article").filter({ hasText: replacement.event.name });
+    await card.getByText("タイテを開く").click();
+    await checkTimetable(page, replacement, 540, 1260);
+    await page.reload();
+    await checkTimetable(page, replacement, 540, 1260);
+  }
+});
+
+test("取込の存在確認や書込が失敗したら原文を保ち、再試行で置換できる", async t => {
+  const builtin = rangeEvent("test-builtin", null);
+  const { page } = await rangePage(t, rangeCatalog(builtin));
+  const original = rangeEvent("test-storage-error", null);
+  const replacement = rangeEvent(original.event.key, customRange);
+  const storageKey = "morimori.custom-event." + original.event.key;
+  const stored = () => page.evaluate(key => localStorage.getItem(key), storageKey);
+  const message = page.locator("#import-message");
+  let dialogs = 0;
+  page.on("dialog", async dialog => {
+    dialogs += 1;
+    await dialog.accept();
+  });
+
+  const builtinStorageKey = "morimori.custom-event." + builtin.event.key;
+  await page.evaluate(key => localStorage.setItem(key, "{"), builtinStorageKey);
+  await importEvent(page, builtin);
+  await message.waitFor();
+  assert.match(await message.textContent(), /収録済みイベントと重複/);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), builtinStorageKey), "{");
+  assert.equal(dialogs, 0);
+
+  await importEvent(page, original);
+  await message.filter({ hasText: "追加しました" }).waitFor();
+  assert.equal(await stored(), JSON.stringify(original));
+  assert.equal(dialogs, 0);
+
+  for (const method of ["getItem", "setItem"]) {
+    const raw = JSON.stringify(original, null, 2);
+    await page.evaluate(([key, value]) => localStorage.setItem(key, value), [storageKey, raw]);
+    await page.reload();
+    await page.evaluate(({ storageKey, method }) => {
+      const getItem = Storage.prototype.getItem;
+      const setItem = Storage.prototype.setItem;
+      window.importStorageWrites = 0;
+      let failed = false;
+      Storage.prototype.getItem = function (key) {
+        if (key === storageKey && method === "getItem" && !failed) {
+          failed = true;
+          throw new DOMException("test read failure", "SecurityError");
+        }
+        return getItem.call(this, key);
+      };
+      Storage.prototype.setItem = function (key, value) {
+        if (key === storageKey) {
+          window.importStorageWrites += 1;
+          if (method === "setItem" && !failed) {
+            failed = true;
+            throw new DOMException("test write failure", "QuotaExceededError");
+          }
+        }
+        return setItem.call(this, key, value);
+      };
+    }, { storageKey, method });
+
+    const beforeDialogs = dialogs;
+    const writeFailure = method === "setItem";
+    await importEvent(page, replacement);
+    await message.waitFor();
+    assert.match(await message.textContent(), writeFailure ? /保存できませんでした/ : /既存の取込データの有無を確認できませんでした/);
+    assert.equal(dialogs - beforeDialogs, Number(writeFailure));
+    assert.equal(await page.evaluate(() => window.importStorageWrites), Number(writeFailure));
+    assert.equal(await stored(), raw);
+
+    await importEvent(page, replacement);
+    await message.filter({ hasText: "追加しました" }).waitFor();
+    assert.equal(dialogs - beforeDialogs, Number(writeFailure) + 1);
+    assert.equal(await stored(), JSON.stringify(replacement));
+  }
+});
+
 async function activeCache(page) {
   return page.evaluate(async () => (await caches.match(new URL("./active-data", location.href))).text());
 }

@@ -42,6 +42,10 @@ export function getImportedEvent(key, { forDisplay = false } = {}) {
   }
 }
 
+export function hasStoredImportedEvent(key) {
+  return localStorage.getItem(STORAGE_PREFIX + key) !== null;
+}
+
 export function saveImportedEvent(data) {
   localStorage.setItem(STORAGE_PREFIX + data.event.key, JSON.stringify(data));
 }
