@@ -16,19 +16,27 @@ export function getImportedEvents() {
     for (let index = 0; index < localStorage.length; index += 1) {
       const storageKey = localStorage.key(index);
       if (!storageKey?.startsWith(STORAGE_PREFIX)) continue;
-      try {
-        const data = JSON.parse(localStorage.getItem(storageKey));
-        if (validate(data).length === 0) events.push(data);
-      } catch {}
+      const data = getImportedEvent(storageKey.slice(STORAGE_PREFIX.length));
+      if (data) events.push(data);
     }
   } catch {}
   return events;
 }
 
-export function getImportedEvent(key) {
+export function hasLegacyTimeRange(data) {
+  const range = data?.event?.timeRange;
+  return range === false || range === 0 || range === "";
+}
+
+export function getImportedEvent(key, { forDisplay = false } = {}) {
   try {
     const data = JSON.parse(localStorage.getItem(STORAGE_PREFIX + key));
-    return validate(data).length === 0 ? data : null;
+    // 旧版で取り込めた3値は表示時だけ既定範囲を使い、書き出しには元の値を残す。
+    const displayData = hasLegacyTimeRange(data)
+      ? { ...data, event: { ...data.event, timeRange: null } }
+      : data;
+    if (validate(displayData).length) return null;
+    return forDisplay ? displayData : data;
   } catch {
     return null;
   }

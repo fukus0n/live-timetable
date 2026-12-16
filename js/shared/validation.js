@@ -73,16 +73,19 @@ function validate(data) {
 
   const validTime = (time) =>
     typeof time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
-  for (const timeName of ["start", "end"]) {
-    if (event.timeRange && !validTime(event.timeRange[timeName]))
-      errors.push(`event.timeRange.${timeName}はHH:mm形式で指定してください。`);
+  const range = event.timeRange;
+  if (range != null) {
+    if (typeof range !== "object" || Array.isArray(range)) {
+      errors.push("event.timeRangeはstartとendを含むオブジェクトで指定してください。");
+    } else {
+      for (const timeName of ["start", "end"]) {
+        if (!validTime(range[timeName]))
+          errors.push(`event.timeRange.${timeName}はHH:mm形式で指定してください。`);
+      }
+      if (validTime(range.start) && validTime(range.end) && range.start >= range.end)
+        errors.push("event.timeRange.endはstartより後の時刻にしてください。");
+    }
   }
-  if (
-    event.timeRange &&
-    validTime(event.timeRange.start) &&
-    validTime(event.timeRange.end) &&
-    event.timeRange.start >= event.timeRange.end
-  ) errors.push("event.timeRange.endはstartより後の時刻にしてください。");
 
   for (const dayKey of dayKeys) {
     const daySchedule = data.schedule[dayKey];

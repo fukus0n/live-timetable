@@ -117,7 +117,9 @@ async function loadSelectedEvent() {
   const catalog = await EventLibrary.loadCatalog();
   const requested = new URLSearchParams(location.search).get("event");
   const builtin = catalog.find(item => item.key === requested);
-  const imported = requested && !builtin ? EventLibrary.getImportedEvent(requested) : null;
+  const imported = requested && !builtin
+    ? EventLibrary.getImportedEvent(requested, { forDisplay: true })
+    : null;
   const selectedEvent = builtin ?? imported?.event ?? catalog[0];
   state.activeEventKey = selectedEvent.key;
   state.activeEventIsImported = Boolean(imported);

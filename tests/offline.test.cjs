@@ -79,7 +79,7 @@ const types = {
 };
 
 // GitHub Pagesと同様にサブディレクトリで配信し、テスト中の変更はメモリ内だけで行う。
-async function startServer(t, overrides) {
+async function startServer(t, overrides, cacheControl = {}) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
     const file = decodeURIComponent(url.pathname.slice("/app/".length)) || "index.html";
@@ -91,6 +91,7 @@ async function startServer(t, overrides) {
       return;
     }
     res.setHeader("Content-Type", type);
+    if (cacheControl[file]) res.setHeader("Cache-Control", cacheControl[file]);
     res.end(overrides.get(file) ?? read(file));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -200,4 +201,280 @@ test("オフライン起動、★の復元、更新失敗時の復旧、JSONの�
   await page.getByText("JSONを書き出す", { exact: true }).click();
   assert.deepEqual(JSON.parse(fs.readFileSync(await (await download).path())), json(template));
   assert.deepEqual(errors, []);
+});
+
+const legacyRanges = [false, 0, ""];
+const customRange = { start: "09:00", end: "21:00" };
+
+function rangeEvent(key, timeRange) {
+  const data = json(template);
+  Object.assign(data.event, { key, name: key, timeRange });
+  return data;
+}
+
+test("timeRange は省略・null または正しい時刻の範囲だけを受理する", () => {
+  for (const range of [undefined, null, { start: "00:00", end: "23:59" }]) {
+    assert.deepEqual(EventValidation.validate(rangeEvent("test", range)), []);
+  }
+  for (const range of [
+    ...legacyRanges, true, 1, "09:00", {}, [], { start: "09:00" }, { end: "10:00" },
+    { start: "09:00", end: "09:00" }, { start: "10:00", end: "09:00" },
+    { start: "00:00", end: "24:00" },
+  ]) {
+    const errors = EventValidation.validate(rangeEvent("test", range));
+    assert.ok(errors.some(error => error.startsWith("event.timeRange")), JSON.stringify(range));
+  }
+});
+
+async function rangePage(t, overrides, serviceWorkers = "block", cacheControl) {
+  const base = await startServer(t, overrides, cacheControl);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers });
+  page.setDefaultTimeout(10000);
+  await page.goto(base + "events.html");
+  return { page, base };
+}
+
+async function importEvent(page, data) {
+  await page.setInputFiles("#json-file-input", {
+    name: data.event.key + ".json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(data)),
+  });
+}
+
+async function checkTimetable(page, data, min = 600, max = 1320) {
+  await page.locator("#stage-columns .cursor-pointer, #data-load-error[role=alert]").first().waitFor();
+  assert.equal(await page.locator("#data-load-error").isVisible(), false,
+    await page.locator("#data-load-error").textContent());
+  assert.equal(await page.title(), data.event.name + " マイタイテ");
+  assert.equal(await page.evaluate(async () => (await import("./js/timetable/model.js")).state.activeEventKey),
+    data.event.key);
+  assert.deepEqual(await page.locator("#time-slider").evaluate(el => [+el.min, +el.max]), [min, max]);
+}
+
+test("timeRange が不正なら新規取込と同キーの置換を拒否する", async t => {
+  const { page, base } = await rangePage(t, new Map());
+  const good = rangeEvent("test-import", customRange);
+  const stored = () => page.evaluate(key => localStorage.getItem("morimori.custom-event." + key), good.event.key);
+  const message = page.locator("#import-message");
+  for (const replace of [false, true]) {
+    if (replace) {
+      await importEvent(page, good);
+      await message.filter({ hasText: "追加しました" }).waitFor();
+    }
+    const before = await stored();
+    assert.equal(before, replace ? JSON.stringify(good) : null);
+    for (const range of legacyRanges) {
+      await page.reload();
+      await importEvent(page, rangeEvent(good.event.key, range));
+      await message.waitFor();
+      assert.match(await message.textContent(), /取り込めません。\s*・event\.timeRange/);
+      assert.equal(await stored(), before);
+      assert.equal(await page.locator("#imported-events article").count(), Number(replace));
+    }
+  }
+  await page.goto(base + "?event=" + good.event.key);
+  await checkTimetable(page, good, 540, 1260);
+});
+
+test("timeRange の省略・null・正常範囲は取込と収録で開け、不正な収録分は直接読込でも拒否する", async t => {
+  const builtin = { key: "test-builtin", name: "収録", dataUrl: "./data/test.json" };
+  const overrides = new Map([["data/event-catalog.json", JSON.stringify({ events: [builtin] })]]);
+  const { page, base } = await rangePage(t, overrides);
+  for (const [i, range] of [undefined, null, customRange, ...legacyRanges].entries()) {
+    const data = rangeEvent(builtin.key, range);
+    overrides.set("data/test.json", JSON.stringify(data));
+    await page.goto(base + "?event=" + builtin.key);
+    if (legacyRanges.includes(range)) {
+      await page.locator("#data-load-error[role=alert]").filter({ hasText: "event.timeRange" }).waitFor();
+      continue;
+    }
+    const minutes = range ? [540, 1260] : [600, 1320];
+    await checkTimetable(page, data, ...minutes);
+    const imported = rangeEvent("test-import-" + i, range);
+    await page.goto(base + "events.html");
+    await importEvent(page, imported);
+    await page.locator("#import-message").filter({ hasText: "追加しました" }).waitFor();
+    await page.goto(base + "?event=" + imported.event.key);
+    await checkTimetable(page, imported, ...minutes);
+  }
+});
+
+test("旧 timeRange は元のJSONを書き出し、表示だけ既定範囲にし、同キー置換でも★を保つ", async t => {
+  const { page, base } = await rangePage(t, new Map());
+  for (const [i, range] of legacyRanges.entries()) {
+    const key = "test-legacy-" + i;
+    const original = rangeEvent(key, range);
+    const storageKey = "morimori.custom-event." + key;
+    const raw = JSON.stringify(original, null, 2);
+    await page.evaluate(([key, text]) => localStorage.setItem(key, text), [storageKey, raw]);
+    await page.goto(base + "events.html");
+    await page.reload();
+    const card = page.locator("#imported-events article").filter({ hasText: key });
+    const checkExport = async () => {
+      const download = page.waitForEvent("download");
+      await card.getByText("JSONを書き出す").click();
+      assert.deepEqual(JSON.parse(fs.readFileSync(await (await download).path())), original);
+      assert.match(await page.locator("#import-message").textContent(), /再.*取.*event\.timeRange.*null/);
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), storageKey), raw);
+    };
+    await checkExport();
+    await card.getByText("タイテを開く").click();
+    await checkTimetable(page, original);
+    await page.locator("#stage-columns .cursor-pointer").first().click();
+    const url = base + "index.html?event=" + key;
+    await page.goto(url);
+    await checkTimetable(page, original);
+    await page.reload();
+    await checkTimetable(page, original);
+    const stars = page.locator("#stage-columns .fa-star");
+    assert.equal(await stars.count(), 1);
+
+    const replacement = rangeEvent(key, customRange);
+    replacement.event.name += " 更新後";
+    await page.goto(base + "events.html");
+    for (const accept of [false, true]) {
+      const dialog = page.waitForEvent("dialog");
+      const upload = importEvent(page, replacement);
+      const confirm = await dialog;
+      assert.equal(confirm.type(), "confirm");
+      assert.ok(confirm.message().includes(key));
+      await (accept ? confirm.accept() : confirm.dismiss());
+      await upload;
+      if (!accept) await checkExport();
+    }
+    await card.filter({ hasText: "更新後" }).getByText("タイテを開く").click();
+    await checkTimetable(page, replacement, 540, 1260);
+    await page.reload();
+    await checkTimetable(page, replacement, 540, 1260);
+    assert.equal(await stars.count(), 1);
+  }
+});
+
+function rangeCatalog(...events) {
+  const entries = events.map(({ event: { key, name } }) => ({ key, name, dataUrl: "./data/" + key + ".json" }));
+  return new Map([
+    ["data/event-catalog.json", JSON.stringify({ events: entries })],
+    ...events.map(data => ["data/" + data.event.key + ".json", JSON.stringify(data)]),
+  ]);
+}
+
+async function activeCache(page) {
+  return page.evaluate(async () => (await caches.match(new URL("./active-data", location.href))).text());
+}
+
+test("収録更新で後の timeRange が不正なら全件の旧版を維持し、修正後に一括で更新できる", async t => {
+  const first = rangeEvent("test-first", null);
+  const last = rangeEvent("test-last", undefined);
+  const overrides = rangeCatalog(first, last);
+  const { page, base } = await rangePage(t, overrides, "allow");
+  await page.locator("#offline-storage-summary").filter({ hasText: "2/2 件のデータをオフライン保存済み" }).waitFor();
+  const previous = await activeCache(page);
+  const next = rangeEvent(first.event.key, customRange);
+  next.event.name += " 更新後";
+  overrides.set("data/test-first.json", JSON.stringify(next));
+  await page.goto(base + "?event=test-first");
+  for (const range of legacyRanges) {
+    overrides.set("data/test-last.json", JSON.stringify(rangeEvent(last.event.key, range)));
+    await page.context().setOffline(false);
+    await page.locator("#check-event-updates").click();
+    await page.locator("#event-update-result").filter({ hasText: "更新を確認できませんでした" }).waitFor();
+    assert.equal(await activeCache(page), previous);
+    await page.context().setOffline(true);
+    await page.reload();
+    await checkTimetable(page, first);
+    await page.goto(base + "?event=test-last");
+    await checkTimetable(page, last);
+    await page.goto(base + "?event=test-first");
+  }
+  const fixed = rangeEvent(last.event.key, customRange);
+  overrides.set("data/test-last.json", JSON.stringify(fixed));
+  await page.context().setOffline(false);
+  await page.locator("#check-event-updates").click();
+  await page.locator("#reload-updated-event").waitFor();
+  assert.notEqual(await activeCache(page), previous);
+  await page.context().setOffline(true);
+  await page.reload();
+  await checkTimetable(page, next, 540, 1260);
+  await page.goto(base + "?event=test-last");
+  await checkTimetable(page, fixed, 540, 1260);
+});
+
+async function updateWorker(page) {
+  const worker = await page.evaluateHandle(async () => {
+    const registration = await navigator.serviceWorker.ready;
+    await registration.update();
+    return registration.installing;
+  });
+  await page.waitForFunction(worker => ["activated", "redundant"].includes(worker.state), worker);
+  return worker.evaluate(worker => worker.state);
+}
+
+async function startLegacyWorker(t) {
+  const original = rangeEvent("test-install", null);
+  const overrides = rangeCatalog(original);
+  // 版25は版番号なしのURLを使い、偽値の timeRange は検証を省略していた。
+  const current = read("sw.js").toString();
+  const version = Number(current.match(/const VERSION = "(\d+)"/)[1]);
+  overrides.set("sw.js", current
+    .replace(`VERSION = "${version}"`, 'VERSION = "25"')
+    .replace(/importScripts\("\.\/js\/shared\/validation\.js.*?\);/, 'importScripts("./js/shared/validation.js");'));
+  const script = "js/shared/validation.js";
+  overrides.set(script, read(script).toString() + `
+    const strictValidate = EventValidation.validate;
+    EventValidation.validate = data => strictValidate(data?.event && !data.event.timeRange
+      ? { ...data, event: { ...data.event, timeRange: null } }
+      : data);
+  `);
+  const { page, base } = await rangePage(t, overrides, "allow", { [script]: "public, max-age=600" });
+  await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
+  const previous = await activeCache(page);
+  assert.ok(previous.endsWith(":25:a"));
+  assert.deepEqual(await page.evaluate(events => events.map(data => EventValidation.validate(data)),
+    legacyRanges.map(range => rangeEvent(original.event.key, range))), [[], [], []]);
+
+  overrides.delete("sw.js");
+  overrides.delete(script);
+  return { page, base, overrides, original, previous, version };
+}
+
+test("旧検証JSの有効期限内でも不正な timeRange でインストールが失敗し、旧版を開けて修正後に移行する", async t => {
+  const { page, base, overrides, original, previous, version } = await startLegacyWorker(t);
+  overrides.set("data/test-install.json", JSON.stringify(rangeEvent(original.event.key, false)));
+  assert.equal(await updateWorker(page), "redundant");
+  assert.equal(await activeCache(page), previous);
+  await page.context().setOffline(true);
+  await page.goto(base + "?event=test-install");
+  await checkTimetable(page, original);
+
+  const fixed = rangeEvent(original.event.key, customRange);
+  fixed.event.name += " 更新後";
+  overrides.set("data/test-install.json", JSON.stringify(fixed));
+  await page.context().setOffline(false);
+  assert.equal(await updateWorker(page), "activated");
+  assert.ok((await activeCache(page)).endsWith(`:${version}:a`));
+  await page.context().setOffline(true);
+  await page.reload();
+  await checkTimetable(page, fixed, 540, 1260);
+});
+
+test("旧検証JSの有効期限内に正常に移行した後も不正な timeRange の手動更新を拒否する", async t => {
+  const { page, base, overrides, original, version } = await startLegacyWorker(t);
+  assert.equal(await updateWorker(page), "activated");
+  const active = await activeCache(page);
+  assert.ok(active.endsWith(`:${version}:a`));
+  await page.goto(base + "?event=test-install");
+  await checkTimetable(page, original);
+
+  overrides.set("data/test-install.json", JSON.stringify(rangeEvent(original.event.key, "")));
+  await page.locator("#check-event-updates").click();
+  const result = page.locator("#event-update-result");
+  await result.filter({ hasText: /更新を確認できませんでした|保存しました/ }).waitFor();
+  assert.match(await result.textContent(), /更新を確認できませんでした/);
+  assert.equal(await activeCache(page), active);
+  await page.context().setOffline(true);
+  await page.reload();
+  await checkTimetable(page, original);
 });

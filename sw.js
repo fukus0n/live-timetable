@@ -1,6 +1,6 @@
-importScripts("./js/shared/validation.js");
+const VERSION = "26";
+importScripts("./js/shared/validation.js?v=" + VERSION);
 
-const VERSION = "25";
 const SCOPE = self.registration.scope;
 const PREFIX = "morimori-json:" + SCOPE + ":";
 const SHELL = PREFIX + VERSION;

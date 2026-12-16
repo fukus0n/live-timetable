@@ -70,7 +70,10 @@ function makeEventCard(event, { imported = false } = {}) {
       downloadLink.click();
       downloadLink.remove();
       window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-      showMessage(`「${data.event.name}」のJSONを書き出しました。`, false);
+      const guidance = EventLibrary.hasLegacyTimeRange(data)
+        ? " 再度取り込む前に、書き出したJSONのevent.timeRangeの値をnullに変更してください。表示範囲は10:00〜22:00になります。"
+        : "";
+      showMessage(`「${data.event.name}」のJSONを書き出しました。${guidance}`, false);
     });
     actions.appendChild(exportButton);
 
