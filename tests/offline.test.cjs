@@ -488,6 +488,154 @@ async function activeCache(page) {
   return page.evaluate(async () => (await caches.match(new URL("./active-data", location.href))).text());
 }
 
+const personalViews = {
+  manual: { tab: "#tab-schedule", cards: "#stage-columns", add: "+追加" },
+  memos: { tab: "#tab-memos", cards: "#schedule-memo-list", add: "＋予定を追加" },
+};
+
+function personalEntry(id, name, start, end, dayKey = "day1") {
+  return { id, dayKey, name, start, end, note: "" };
+}
+
+async function personalPage(t, entries) {
+  const event = rangeEvent("personal-test", customRange);
+  event.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  event.schedule.day2 = event.schedule.day1;
+  const { page, base } = await rangePage(t, rangeCatalog(event));
+  const keys = Object.keys(personalViews).map(kind => `morimori_${kind}_${event.event.key}`);
+  const originals = entries.map(list => JSON.stringify(list, null, 2));
+  await page.evaluate(({ keys, originals }) => {
+    keys.forEach((key, i) => localStorage.setItem(key, originals[i]));
+  }, { keys, originals });
+  await page.goto(base + "?event=" + event.event.key);
+  const ready = () => checkTimetable(page, event, 540, 1260);
+  await ready();
+  return {
+    page, keys, originals, ready,
+    stored: () => page.evaluate(keys => keys.map(key => localStorage.getItem(key)), keys),
+  };
+}
+
+test("手入力・予定メモの空IDや重複IDは選択したカードの操作を中断し原文を保つ", async t => {
+  const entries = [
+    personalEntry("same", "one", "10:00", "10:25"),
+    personalEntry("same", "two", "11:00", "11:25"),
+    personalEntry("cross-day", "前日の予定", "12:00", "12:25"),
+    personalEntry("cross-day", "翌日の予定", "12:00", "12:25", "day2"),
+    personalEntry("", "空IDの予定", "13:00", "13:25"),
+    personalEntry("range", "表示時間内の予定", "14:00", "14:25"),
+    personalEntry("range", "表示時間外の予定", "21:00", "21:25"),
+  ];
+  const { page, originals, ready, stored } = await personalPage(t, [entries, entries]);
+  const modal = page.locator("#manual-entry-modal");
+  const nameInput = page.locator("#manual-entry-name");
+  const toast = page.locator("#custom-alert.opacity-100");
+
+  for (const kind of ["memos", "manual"]) {
+    const { tab, cards } = personalViews[kind];
+    await page.locator(tab).click();
+    const list = page.locator(cards);
+    assert.equal(await list.getByText("表示時間外の予定", { exact: true }).count(), 0);
+    for (const [name, day] of [["two", "day1"], ["空IDの予定", "day1"], ["表示時間内の予定", "day1"], ["翌日の予定", "day2"]]) {
+      await page.locator(`#day-${day}-btn`).click();
+      await list.getByText(name, { exact: true }).click();
+      assert.equal(await modal.isVisible() ? await nameInput.inputValue() : null, null, `${kind} ${name}`);
+      await toast.filter({ hasText: "予定を特定できないため、編集・削除できません。" }).waitFor();
+      await toast.locator('[data-action="dismissAlert"]').click();
+      assert.deepEqual(await stored(), originals);
+    }
+  }
+  await page.reload();
+  await ready();
+  assert.deepEqual(await stored(), originals);
+});
+
+test("手入力と予定メモのIDが一致していても種類ごとに追加・編集・削除できる", async t => {
+  const entries = Object.keys(personalViews).map(kind => [
+    personalEntry("shared", `${kind}の予定`, "10:00", "10:25"),
+    personalEntry("day2", `${kind}の別日の予定`, "11:00", "11:25", "day2"),
+  ]);
+  const { page, originals, ready, stored } = await personalPage(t, entries);
+  const expected = [...originals];
+  const modal = page.locator("#manual-entry-modal");
+  const nameInput = page.locator("#manual-entry-name");
+  const save = modal.getByRole("button", { name: "保存", exact: true });
+  const remove = modal.getByRole("button", { name: "削除", exact: true });
+
+  for (const [i, [kind, { tab, cards, add }]] of Object.entries(personalViews).entries()) {
+    await page.locator(tab).click();
+    const list = page.locator(cards);
+    const [existing, otherDay] = entries[i];
+    await list.getByText(existing.name, { exact: true }).click();
+    assert.equal(await nameInput.inputValue(), existing.name);
+    const edited = { ...existing, name: `${kind}の更新後` };
+    await nameInput.fill(edited.name);
+    await save.click();
+    await modal.waitFor({ state: "hidden" });
+    await list.getByText(edited.name, { exact: true }).waitFor();
+    expected[i] = JSON.stringify([edited, otherDay]);
+    assert.deepEqual(await stored(), expected);
+
+    await list.getByText(edited.name, { exact: true }).click();
+    for (const accept of [false, true]) {
+      const pending = page.waitForEvent("dialog");
+      const click = remove.click();
+      const dialog = await pending;
+      assert.equal(dialog.message(), "この予定を削除しますか？");
+      await (accept ? dialog.accept() : dialog.dismiss());
+      await click;
+      if (accept) expected[i] = JSON.stringify([otherDay]);
+      assert.equal(await modal.isVisible(), !accept);
+      assert.deepEqual(await stored(), expected);
+    }
+
+    await page.getByRole("button", { name: add, exact: true }).click();
+    assert.equal(await remove.isVisible(), false);
+    await nameInput.fill(`${kind}の新規追加`);
+    await save.click();
+    await modal.waitFor({ state: "hidden" });
+    await list.getByText(`${kind}の新規追加`, { exact: true }).waitFor();
+    expected[i] = (await stored())[i];
+    const [remaining, added, ...extra] = JSON.parse(expected[i]);
+    assert.deepEqual(remaining, otherDay);
+    assert.deepEqual(extra, []);
+    assert.ok(added.id && !["shared", otherDay.id].includes(added.id));
+    assert.equal(added.dayKey, "day1");
+    assert.equal(added.name, `${kind}の新規追加`);
+    assert.deepEqual(await stored(), expected);
+  }
+
+  await page.reload();
+  await ready();
+  assert.deepEqual(await stored(), expected);
+});
+
+test("予定メモの編集開始後に保存先でIDが重複した場合も更新と削除を中断する", async t => {
+  const entry = personalEntry("one", "編集中", "10:00", "10:25");
+  const { page, keys, originals, stored } = await personalPage(t, [[], [entry]]);
+  await page.locator("#tab-memos").click();
+  await page.locator("#schedule-memo-list").getByText(entry.name, { exact: true }).click();
+  await page.locator("#manual-entry-name").fill("更新しない");
+  const raw = JSON.stringify([entry, { ...entry, name: "別日の重複", dayKey: "day2" }], null, 2);
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), [keys[1], raw]);
+  const modal = page.locator("#manual-entry-modal");
+  const toast = page.locator("#custom-alert.opacity-100");
+  let dialogs = 0;
+  page.on("dialog", async dialog => {
+    dialogs += 1;
+    await dialog.accept();
+  });
+
+  for (const name of ["保存", "削除"]) {
+    await modal.getByRole("button", { name, exact: true }).click();
+    assert.deepEqual(await stored(), [originals[0], raw]);
+    await toast.filter({ hasText: "予定を特定できないため、編集・削除できません。" }).waitFor();
+    await toast.locator('[data-action="dismissAlert"]').click();
+    assert.equal(await modal.isVisible(), true);
+    assert.equal(dialogs, 0);
+  }
+});
+
 test("格納キーと本文キーが違う取込を一覧とタイテから除外し、保存原文を保つ", async t => {
   const builtin = rangeEvent("first", null);
   const { page, base } = await rangePage(t, rangeCatalog(builtin, rangeEvent("second", null)));
