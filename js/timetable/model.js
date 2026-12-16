@@ -26,22 +26,42 @@ export const state = {
 let originalSlots = [];
 let baseStartHour, baseEndHour;
 let savedAdjustmentState;
-const unreadableSettings = new Set();
+// 欠損時の null も記録し、起動時に取得できなかったキー（未登録）と区別する。
+const savedSettingValues = new Map();
 
 function readSetting(storageKey) {
-  try {
-    return localStorage.getItem(storageKey);
-  } catch (error) {
-    // 取得できなかったキーは、再読み込みまで空の初期値で上書きしない。
-    unreadableSettings.add(storageKey);
-    throw error;
-  }
+  const raw = localStorage.getItem(storageKey);
+  savedSettingValues.set(storageKey, raw);
+  return raw;
 }
 
-export function canSaveSetting(storageKey) {
-  if (!unreadableSettings.has(storageKey)) return true;
-  showToast("保存済みのデータを読み込めなかったため、変更を保存できません。再読み込みしてからお試しください。");
+export function canSaveSetting(storageKey, conflictDetail = "") {
+  if (!savedSettingValues.has(storageKey)) {
+    showToast("保存済みのデータを読み込めなかったため、変更を保存できません。再読み込みしてからお試しください。");
+    return false;
+  }
+  try {
+    if (localStorage.getItem(storageKey) === savedSettingValues.get(storageKey)) return true;
+  } catch {
+    showToast("保存済みのデータを確認できなかったため、保存を中止しました。もう一度お試しください。");
+    return false;
+  }
+  showToast(conflictDetail + "別のタブで変更されたため保存を中止しました。再読み込みしてからお試しください。");
   return false;
+}
+
+export function saveSetting(storageKey, serialized) {
+  if (!canSaveSetting(storageKey)) return false;
+  localStorage.setItem(storageKey, serialized);
+  savedSettingValues.set(storageKey, serialized);
+  return true;
+}
+
+export async function confirmSettingChange(message) {
+  if (!window.confirm(message)) return false;
+  // 確認中に別タブが保存した値をブラウザーが反映できるよう、次のタスクで照合する。
+  await new Promise(resolve => setTimeout(resolve, 0));
+  return true;
 }
 
 export function stageAdjustmentKey(dayKey, stageId) {
@@ -53,10 +73,6 @@ export function getStageAdjustment(dayKey, stageId) {
   };
 }
 export function saveScheduleAdjustments() {
-  if (!canSaveSetting(state.scheduleAdjustmentStorageKey)) {
-    state.scheduleAdjustments = JSON.parse(savedAdjustmentState);
-    return false;
-  }
   // 配列の文字列キーはJSONに残らない。調整は両方の辞書をまとめて保存する。
   const { acts, stages } = state.scheduleAdjustments;
   if (Array.isArray(acts) || Array.isArray(stages)) {
@@ -66,7 +82,10 @@ export function saveScheduleAdjustments() {
   }
   try {
     const serialized = JSON.stringify(state.scheduleAdjustments);
-    localStorage.setItem(state.scheduleAdjustmentStorageKey, serialized);
+    if (!saveSetting(state.scheduleAdjustmentStorageKey, serialized)) {
+      state.scheduleAdjustments = JSON.parse(savedAdjustmentState);
+      return false;
+    }
     savedAdjustmentState = serialized;
     return true;
   } catch {

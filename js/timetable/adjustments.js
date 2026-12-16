@@ -1,5 +1,5 @@
 import { $, formatTime, timeToMinutes, minutesToTime, showToast } from "./ui.js";
-import { state, stageAdjustmentKey, getStageAdjustment, saveScheduleAdjustments, rebuildSchedule } from "./model.js";
+import { state, stageAdjustmentKey, getStageAdjustment, saveScheduleAdjustments, rebuildSchedule, confirmSettingChange } from "./model.js";
 
 let editingAdjustmentAct = null;
 let editingAdjustmentStageId = null;
@@ -181,8 +181,11 @@ export function toggleStageCancellation() {
   showToast(adjustment.cancelled ? "ステージ中止を取り消しました" : "ステージを中止にしました");
 }
 
-export function clearStageAdjustments() {
-  if (editingAdjustmentStageId === null || !window.confirm("この日のこのステージの時刻変更と中止をすべて解除しますか？")) return;
+export async function clearStageAdjustments() {
+  const stageId = editingAdjustmentStageId;
+  const day = state.currentDay;
+  if (stageId === null || !await confirmSettingChange("この日のこのステージの時刻変更と中止をすべて解除しますか？")) return;
+  if (day !== state.currentDay || stageId !== editingAdjustmentStageId) return;
   const key = stageAdjustmentKey(state.currentDay, editingAdjustmentStageId);
   delete state.scheduleAdjustments.stages[key];
   state.currentSchedules
