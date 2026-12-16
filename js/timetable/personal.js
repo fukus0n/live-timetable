@@ -1,5 +1,5 @@
 import { pxPerMinute, headerHeight, $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender } from "./ui.js";
-import { state } from "./model.js";
+import { state, canSaveSetting } from "./model.js";
 
 let editingManualEntryId = null;
 let currentPersonalEntryMode = "column";
@@ -110,11 +110,12 @@ export function saveManualEntry(event) {
   }
 
   const mode = currentPersonalEntryMode;
+  const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
+  if (!canSaveSetting(storageKey)) return;
   const wasEditing = editingManualEntryId !== null;
   const editedEntry = wasEditing ? findEditablePersonalEntry(mode, editingManualEntryId) : null;
   if (wasEditing && !editedEntry) return;
   const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
-  const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
   const entry = {
     id: editingManualEntryId ?? (window.crypto?.randomUUID?.() ?? `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`),
     dayKey: state.currentDay,
@@ -144,11 +145,12 @@ export function saveManualEntry(event) {
 export function deleteManualEntry() {
   if (editingManualEntryId === null) return;
   const mode = currentPersonalEntryMode;
+  const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
+  if (!canSaveSetting(storageKey)) return;
   if (!findEditablePersonalEntry(mode, editingManualEntryId) || !window.confirm("この予定を削除しますか？")) return;
   const entry = findEditablePersonalEntry(mode, editingManualEntryId);
   if (!entry) return;
   const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
-  const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
   const nextEntries = sourceEntries.filter((item) => item !== entry);
   try {
     localStorage.setItem(storageKey, JSON.stringify(nextEntries));

@@ -1150,3 +1150,107 @@ test("ステージ一括移動は不明・非整数・逆転した分差で正�
       (await import("./js/timetable/model.js")).state.scheduleAdjustments), saved);
   }
 });
+
+for (const failed of ["stars", "adjustments", "manual", "memos"]) {
+  test(`起動時に取得できなかった設定だけ保存を止め、再読み込み後に復元して変更できる（${failed}）`, async t => {
+    const data = rangeEvent("read-test");
+    const slots = data.schedule.day1["main-stage"];
+    slots.push({ ...slots[0], start: "11:00", end: "11:25" });
+    const { page, base } = await rangePage(t, rangeCatalog(data));
+    const original = {
+      stars: { "d1_0_artist-a_100": 1 },
+      adjustments: { acts: { [firstAdjustment]: { startOffset: 5 } }, stages: {} },
+      manual: [personalEntry("old", "旧予定", "10:00", "10:25")],
+      memos: [personalEntry("old", "旧メモ", "10:00", "10:25")],
+    };
+    const key = failed === "stars" ? "gg_fes_acts_read-test" : `morimori_${failed}_read-test`;
+    const raw = JSON.stringify(original[failed], null, 2);
+    await page.evaluate(([key, raw]) => localStorage.setItem(key, raw), [key, raw]);
+    await page.addInitScript(key => {
+      if (sessionStorage.failedRead) return;
+      const { getItem, setItem } = Storage.prototype;
+      window.writes = 0;
+      Storage.prototype.getItem = function (name) {
+        if (name === key && !sessionStorage.failedRead) {
+          sessionStorage.failedRead = "1";
+          throw new DOMException("test", "SecurityError");
+        }
+        return getItem.call(this, name);
+      };
+      Storage.prototype.setItem = function (name, value) {
+        if (name === key) window.writes++;
+        return setItem.call(this, name, value);
+      };
+    }, key);
+    await page.goto(base + "?event=read-test");
+    await checkTimetable(page, data);
+    assert.equal(await page.evaluate(() => sessionStorage.failedRead), "1");
+    const settings = () => page.evaluate(async () => {
+      const { state } = await import("./js/timetable/model.js");
+      return {
+        stars: Object.fromEntries(state.selectedActMap),
+        adjustments: state.scheduleAdjustments,
+        manual: state.manualEntries.map(entry => entry.name),
+        memos: state.scheduleMemos.map(entry => entry.name),
+      };
+    });
+    const change = async kind => {
+      await page.locator(personalViews[kind]?.tab ?? "#tab-schedule").click();
+      if (personalViews[kind]) {
+        await page.getByRole("button", { name: personalViews[kind].add, exact: true }).click();
+        await page.locator("#manual-entry-name").fill(kind);
+        await page.locator("#manual-entry-note").fill("編集中");
+        await page.locator('#manual-entry-modal [type="submit"]').click();
+      } else {
+        if (kind === "adjustments") await page.locator("#schedule-adjust-toggle").click();
+        await page.locator("#stage-columns .cursor-pointer").nth(1).click();
+        if (kind === "adjustments") {
+          await page.locator("#act-adjustment-start").fill("11:05");
+          await page.locator('#act-adjustment-modal [type="submit"]').click();
+        }
+      }
+    };
+    const before = await settings();
+    await change(failed);
+    assert.equal(await page.evaluate(() => window.writes), 0);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), key), raw);
+    assert.match(await page.locator("#custom-alert.opacity-100").innerText(), /保存できません.*再読み込み/);
+    assert.deepEqual(await settings(), before);
+    if (personalViews[failed]) {
+      assert.equal(await page.locator("#manual-entry-modal").isVisible(), true);
+      assert.equal(await page.locator("#manual-entry-name").inputValue(), failed);
+      assert.equal(await page.locator("#manual-entry-note").inputValue(), "編集中");
+      await page.locator("#manual-entry-modal").getByText("キャンセル").click();
+    } else if (failed === "adjustments") {
+      assert.equal(await page.locator("#act-adjustment-start").inputValue(), "11:05");
+      await page.locator('button[data-action="closeActAdjustment"]').click();
+    } else {
+      assert.equal(await page.locator("#stage-columns .fa-star").count(), 0);
+    }
+
+    for (const kind of Object.keys(original)) if (kind !== failed) await change(kind);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), key), raw);
+    await page.reload();
+    await checkTimetable(page, data);
+    const restored = {
+      stars: { "day1:main-stage:artist-a:10:00": 1 },
+      adjustments: original.adjustments,
+      manual: ["旧予定"],
+      memos: ["旧メモ"],
+    };
+    const added = {
+      stars: { "day1:main-stage:artist-a:11:00": 1 },
+      adjustments: { acts: { [secondAdjustment]: { startOffset: 5, endOffset: 0, cancelled: false } }, stages: {} },
+      manual: ["manual"],
+      memos: ["memos"],
+    };
+    assert.deepEqual(await settings(), { ...added, [failed]: restored[failed] });
+    await change(failed);
+    await page.reload();
+    await checkTimetable(page, data);
+    if (failed === "stars") Object.assign(added.stars, restored.stars);
+    else if (failed === "adjustments") Object.assign(added.adjustments.acts, restored.adjustments.acts);
+    else added[failed].unshift(...restored[failed]);
+    assert.deepEqual(await settings(), added);
+  });
+}

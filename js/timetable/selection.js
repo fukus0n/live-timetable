@@ -1,5 +1,5 @@
 import { formatTime, showToast, requestRender } from "./ui.js";
-import { state } from "./model.js";
+import { state, canSaveSetting } from "./model.js";
 
 export function toggleActSelect(actId) {
   const act = state.actsById.get(actId);
@@ -10,6 +10,7 @@ export function toggleActSelect(actId) {
     return;
   }
 
+  if (!canSaveSetting(state.selectionStorageKey)) return;
   const next = act.isCancelled ? 0 : (level + 1) % 3;
   const selections = new Map(state.selectedActMap);
   if (next) selections.set(actId, next);
