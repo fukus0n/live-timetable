@@ -6,12 +6,12 @@
 
 複数工程を続けて進める場合は[統括チャットの開始・再開手順](review-coordinator.md)を使います。統括が担当ごとの完了報告と成果物を確認し、この表と統括メモを更新します。
 
-- 次の作業　03 `local-storage` の④で [T-005](reviews/local-storage/tickets/T-005.md) を実施中。既存の7件を依存順に進め、合意した保存方針を追加でチケット化する
+- 次の作業　03 `local-storage` の⑤は8件合格。チケットごとの修正コミットを `main` へ依存順に反映する
 - 承認範囲　調査14終了まで、既存仕様で確認できた不具合の局所修正と回帰テストを進める。2026-12-17に同キー衝突・取込削除、旧★・未照合値・旧調整の一括解除、複数タブ競合の方針を承認。[合意した保存方針](reviews/local-storage/03-ticket-list.md#合意した保存方針)
 - 未回答事項　破損原文の自動修復、旧調整の自動継承など、今回の合意に含まれない変更の扱い。必要になった時点で確認する
-- 直近の検証　03のT-004は全25件合格。辞書位置が配列の調整は書込を拒否し、原文・メモリ・表示を保つことを確認
+- 直近の検証　03⑤は全41件合格。版27の実ファイルで新版導入失敗後の旧版維持、再試行と版28での取込・個人設定復元を独立に確認。[⑤レビュー](reviews/local-storage/04-final-review.md)
 - `develop` と `main` の修正コミット　調査01は両ブランチ共通で [T-002](reviews/data-validation/tickets/T-002.md) が `041b598`、[T-001](reviews/data-validation/tickets/T-001.md) が `762d92d`。調査02の [T-001](reviews/app-model/tickets/T-001.md) は `develop` が `8bffdb3`、`main` が `d527aa1`
-- 作業中の担当　03④のT-005は `tt-developer`（GPT-6.2 Sol / High）
+- 作業中の担当　統括が03の8件を `main` に反映する
 
 ## 1工程ずつ実行する場合
 
@@ -23,7 +23,7 @@
 |---|---|---|---|---|---|---|---|---|---|
 | 01 | JSONデータ形式・バリデーション | `data-validation` | B-02 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/data-validation/01-investigation.md)、`tt-analyst` [②分析](reviews/data-validation/02-findings.md)、`tt-planner` [③チケット一覧](reviews/data-validation/03-ticket-list.md)、`tt-light-fix` [T-002](reviews/data-validation/tickets/T-002.md)、`tt-senior-developer` [T-001](reviews/data-validation/tickets/T-001.md)、`tt-reviewer` [⑤再レビュー](reviews/data-validation/04-final-review.md)。2件合格 |
 | 02 | 起動・イベント読み込み・内部データ構築 | `app-model` | B-01、B-03 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/app-model/01-investigation.md)、`tt-analyst` [②分析](reviews/app-model/02-findings.md)、`tt-planner` [③チケット一覧](reviews/app-model/03-ticket-list.md)、`tt-senior-developer` [T-001](reviews/app-model/tickets/T-001.md)、`tt-reviewer` [⑤レビュー](reviews/app-model/04-final-review.md)。T-001合格、F-002〜005は関連調査へ引き継ぎ |
-| 03 | ブラウザー内データ保存・復元・互換性 | `local-storage` | I-01 | 済 | 済 | 済 | 進 4/7 | 未 | `tt-investigator` [①調査](reviews/local-storage/01-investigation.md)、`tt-analyst` [②分析](reviews/local-storage/02-findings.md)、`tt-planner` [③チケット一覧](reviews/local-storage/03-ticket-list.md)。T-001〜T-004は④完了。`tt-developer` が [T-005](reviews/local-storage/tickets/T-005.md) を実施中 |
+| 03 | ブラウザー内データ保存・復元・互換性 | `local-storage` | I-01 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/local-storage/01-investigation.md)、`tt-analyst` [②分析](reviews/local-storage/02-findings.md)、`tt-planner` [③チケット一覧](reviews/local-storage/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/local-storage/04-final-review.md)。8件合格、`main` 反映中 |
 | 04 | イベント一覧・取込・管理・書き出し | `event-library` | A-01、A-02、A-03、A-04 | 未 | 未 | 未 | 未 | 未 | [03の合意と引き継ぎ](reviews/local-storage/03-ticket-list.md#合意した保存方針)。収録と取込の同キー衝突、設定の削除範囲、古いカード・削除例外の保護 |
 | 05 | 画面遷移・日付切替・エリア絞り込み | `navigation-filter` | C-01、C-03 | 未 | 未 | 未 | 未 | 未 | — |
 | 06 | 全体タイムテーブル描画 | `timeline-grid` | C-02 | 未 | 未 | 未 | 未 | 未 | — |
