@@ -101,13 +101,17 @@ function validate(data) {
       }
       const starts = new Set();
       acts.forEach((act, index) => {
-        const key = `${act?.artistKey}:${act?.start}`;
-        if (starts.has(key))
-          errors.push(`schedule.${dayKey}.${stageKey}[${index}]は同じ出演者の開始時刻が重複しています。`);
-        starts.add(key);
-        if (!artistKeys.has(act?.artistKey))
+        const hasArtist = artistKeys.has(act?.artistKey);
+        const hasValidStart = validTime(act?.start);
+        if (hasArtist && hasValidStart) {
+          const key = `${act.artistKey}:${act.start}`;
+          if (starts.has(key))
+            errors.push(`schedule.${dayKey}.${stageKey}[${index}]は同じ出演者の開始時刻が重複しています。`);
+          starts.add(key);
+        }
+        if (!hasArtist)
           errors.push(`schedule.${dayKey}.${stageKey}[${index}]のartistKeyがartistsにありません。`);
-        if (!validTime(act?.start) || !validTime(act?.end))
+        if (!hasValidStart || !validTime(act?.end))
           errors.push(`schedule.${dayKey}.${stageKey}[${index}]の時刻はHH:mm形式で指定してください。`);
         else if (act.end <= act.start)
           errors.push(`schedule.${dayKey}.${stageKey}[${index}]はendをstartより後にしてください。`);

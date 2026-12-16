@@ -21,6 +21,52 @@ test("収録イベントと雛形はインポート可能な形式になって�
   assert.deepEqual(EventValidation.validate(json(template)), []);
 });
 
+const malformedSlots = [
+  ["artistKey", "のartistKeyがartistsにありません。"],
+  ["start", "の時刻はHH:mm形式で指定してください。"],
+];
+
+function eventWithMalformedSlot(field) {
+  const data = json(template);
+  const slots = data.schedule.day1["main-stage"];
+  slots.unshift({ ...slots[0], [field]: [slots[0][field]] });
+  return data;
+}
+
+for (const [field, error] of malformedSlots) {
+  test(`出演枠の${field}が配列の場合は先頭の枠の誤りだけを報告する`, () => {
+    assert.deepEqual(EventValidation.validate(eventWithMalformedSlot(field)), [
+      `schedule.day1.main-stage[0]${error}`,
+    ]);
+  });
+}
+
+test("同じ日とステージにある同じ出演者・開始時刻の枠だけが重複になる", () => {
+  const data = json(template);
+  const slots = data.schedule.day1["main-stage"];
+  const original = slots[0];
+  const second = { ...original, end: "10:30" };
+  slots.push(second);
+  assert.deepEqual(EventValidation.validate(data), [
+    "schedule.day1.main-stage[1]は同じ出演者の開始時刻が重複しています。",
+  ]);
+
+  second.start = "10:05";
+  assert.deepEqual(EventValidation.validate(data), [], "同じ日とステージで別の開始時刻");
+
+  slots.pop();
+  second.start = original.start;
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day2 = { "main-stage": [second] };
+  assert.deepEqual(EventValidation.validate(data), [], "別の日で同じステージ");
+
+  data.event.days.pop();
+  delete data.schedule.day2;
+  data.stages.push({ key: "sub-stage", name: "サブステージ", category: "live" });
+  data.schedule.day1["sub-stage"] = [second];
+  assert.deepEqual(EventValidation.validate(data), [], "同じ日で別のステージ");
+});
+
 const types = {
   ".html": "text/html;charset=utf-8",
   ".js": "text/javascript",
@@ -51,6 +97,35 @@ async function startServer(t, overrides) {
   t.after(() => server.close());
   return `http://127.0.0.1:${server.address().port}/app/`;
 }
+
+test("取込画面は不正な先頭枠だけを指摘し、イベントを保存しない", async t => {
+  const base = await startServer(t, new Map());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto(base + "events.html");
+
+  const storageKeys = [];
+  for (const [field, error] of malformedSlots) {
+    const data = eventWithMalformedSlot(field);
+    data.event.key = `test-malformed-${field.toLowerCase()}`;
+    const storageKey = `morimori.custom-event.${data.event.key}`;
+    storageKeys.push(storageKey);
+    await page.setInputFiles("#json-file-input", {
+      name: `${data.event.key}.json`,
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(data)),
+    });
+    const message = page.locator("#import-message");
+    await message.filter({ hasText: `schedule.day1.main-stage[0]${error}` }).waitFor();
+    assert.equal(await message.textContent(), `JSONを取り込めません。\n・schedule.day1.main-stage[0]${error}`);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), storageKey), null);
+  }
+
+  await page.reload();
+  assert.deepEqual(await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), storageKeys), [null, null]);
+});
 
 test("オフライン起動、★の復元、更新失敗時の復旧、JSONの入出力", async t => {
   // 収録ライブを差し替えても、旧形式の★と更新処理を同じ条件で確認する。
