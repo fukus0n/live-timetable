@@ -902,10 +902,10 @@ async function adjustmentPage(t) {
   slots.push({ ...slots[0], start: "11:00", end: "11:25" });
   const { page, base } = await rangePage(t, rangeCatalog(data));
   const key = "morimori_adjustments_adjust-test";
-  const open = async raw => {
+  const open = async (raw, ...bounds) => {
     await page.evaluate(([key, raw]) => localStorage.setItem(key, raw), [key, raw]);
     await page.goto(base + "?event=adjust-test");
-    await checkTimetable(page, data);
+    await checkTimetable(page, data, ...bounds);
     await page.locator("#schedule-adjust-toggle").click();
   };
   return {
@@ -913,7 +913,7 @@ async function adjustmentPage(t) {
     cards: page.locator("#stage-columns .cursor-pointer"),
     stage: page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }),
     stored: () => page.evaluate(key => localStorage.getItem(key), key),
-    reload: async () => { await page.reload(); await checkTimetable(page, data); },
+    reload: async (...bounds) => { await page.reload(); await checkTimetable(page, data, ...bounds); },
   };
 }
 
@@ -1020,5 +1020,133 @@ test("調整辞書の書込例外後に再試行でき、ステージ中止と�
     assert.deepEqual(JSON.parse(await stored()), saved);
     assert.match(await cards.first().textContent(), /10:03-10:25/);
     assert.deepEqual(await cards.locator(".slot-status").allTextContents(), cancelled ? ["中止", "中止"] : ["変更"]);
+  }
+});
+
+const firstAdjustment = "day1:main-stage:artist-a:10:0:10:25";
+const secondAdjustment = "day1:main-stage:artist-a:11:0:11:25";
+
+function shiftStageBy(page, minutes) {
+  return page.locator(`[data-action="shiftStageSchedule"][data-value="${minutes}"]`).click();
+}
+
+test("ステージ一括移動で文字列の分差を数値加算し、書込例外後も再試行できる", async t => {
+  const { page, key, open, cards, stage, stored, reload } = await adjustmentPage(t);
+  const untouched = {
+    "day1:main-stage:artist-a:10:0:10:24": { startOffset: "8", cancelled: true },
+    "day1:other:artist-a:10:0:10:25": { endOffset: "7" },
+    "day2:main-stage:artist-a:10:0:10:25": { endOffset: "6" },
+  };
+  const stages = { "day2:main-stage": { cancelled: true } };
+  const metadata = { note: { old: true }, enabled: false };
+  const saved = {
+    acts: { ...untouched, [firstAdjustment]: { ...metadata, startOffset: "5", endOffset: "5" } },
+    stages,
+  };
+  const raw = JSON.stringify(saved, null, 2);
+  await open(raw);
+  const checkTimes = async (first, second) => {
+    const times = (await cards.allTextContents()).map(content => content.match(/\d{2}:\d{2}-\d{2}:\d{2}/)?.[0]);
+    assert.deepEqual(times, [first, second]);
+  };
+  await checkTimes("10:05-10:30", "11:00-11:25");
+  await stage.click();
+  await page.evaluate(key => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (name !== key) return setItem.call(this, name, value);
+      Storage.prototype.setItem = setItem;
+      throw new DOMException("test", "QuotaExceededError");
+    };
+  }, key);
+  await shiftStageBy(page, 5);
+  assert.match(await page.locator("#custom-alert.opacity-100").innerText(), /保存できませんでした/);
+  assert.equal(await stored(), raw);
+  await checkTimes("10:05-10:30", "11:00-11:25");
+
+  await shiftStageBy(page, 5);
+  await checkTimes("10:10-10:35", "11:05-11:30");
+  saved.acts[firstAdjustment] = { ...metadata, startOffset: 10, endOffset: 10 };
+  saved.acts[secondAdjustment] = { startOffset: 5, endOffset: 5 };
+  assert.deepEqual(JSON.parse(await stored()), saved);
+  await reload();
+  await checkTimes("10:10-10:35", "11:05-11:30");
+
+  await page.locator("#schedule-adjust-toggle").click();
+  await stage.click();
+  await page.locator("#shift-to").selectOption({ index: 0 });
+  await shiftStageBy(page, -15);
+  await checkTimes("09:55-10:20", "11:05-11:30");
+  await shiftStageBy(page, 5);
+  await checkTimes("10:00-10:25", "11:05-11:30");
+  saved.acts[firstAdjustment] = { ...metadata, startOffset: 0, endOffset: 0 };
+  assert.deepEqual(JSON.parse(await stored()), saved);
+  for (const cancelled of [true, false]) {
+    await page.locator("#stage-adjustment-cancel").click();
+    saved.stages["day1:main-stage"] = { cancelled };
+    assert.deepEqual(JSON.parse(await stored()), saved);
+    assert.deepEqual(await cards.locator(".slot-status").allTextContents(), cancelled ? ["中止", "中止"] : ["変更"]);
+  }
+  await page.locator("#shift-to").selectOption({ index: 1 });
+  await page.locator("#shift-from").selectOption({ index: 1 });
+  await shiftStageBy(page, -5);
+  delete saved.acts[secondAdjustment];
+  assert.deepEqual(JSON.parse(await stored()), saved);
+  page.once("dialog", dialog => dialog.accept());
+  await page.locator('[data-action="clearStageAdjustments"]').click();
+  await reload();
+  await checkTimes("10:00-10:25", "11:00-11:25");
+  assert.equal(JSON.parse(await stored()).acts[firstAdjustment], undefined);
+  assert.equal(JSON.parse(await stored()).stages["day1:main-stage"], undefined);
+});
+
+test("ステージ一括移動は00:00と23:59まで保存し、境界超過で全枠を維持する", async t => {
+  const { page, open, cards, stage, stored, reload } = await adjustmentPage(t);
+  const saved = {
+    acts: {
+      [firstAdjustment]: { startOffset: -595, endOffset: -595 },
+      [secondAdjustment]: { startOffset: 749, endOffset: 749 },
+    },
+    stages: {},
+  };
+  await open(JSON.stringify(saved), 0, 1439);
+  await stage.click();
+  const checkBoundary = async (minutes, index, time, adjustment, offset) => {
+    await shiftStageBy(page, minutes);
+    assert.ok((await cards.nth(index).textContent()).includes(time));
+    assert.deepEqual(JSON.parse(await stored()).acts[adjustment], { startOffset: offset, endOffset: offset });
+    const raw = await stored();
+    const before = await cards.allTextContents();
+    await shiftStageBy(page, minutes);
+    assert.match(await page.locator("#custom-alert.opacity-100").innerText(), /当日の範囲を超える/);
+    assert.equal(await stored(), raw);
+    assert.deepEqual(await cards.allTextContents(), before);
+  };
+  await checkBoundary(5, 1, "23:34-23:59", secondAdjustment, 754);
+  await shiftStageBy(page, -5);
+  await checkBoundary(-5, 0, "00:00-00:25", firstAdjustment, -600);
+  await reload(0, 1439);
+  assert.match(await cards.first().textContent(), /00:00-00:25/);
+});
+
+test("ステージ一括移動は不明・非整数・逆転した分差で正常な枠も変更しない", async t => {
+  const { page, open, cards, stage, stored } = await adjustmentPage(t);
+  for (const change of [
+    { startOffset: "不明", endOffset: 0 },
+    { startOffset: 0, endOffset: 0.5 },
+    { startOffset: 25, endOffset: 0 },
+    { startOffset: 30, endOffset: 0 },
+  ]) {
+    const saved = { acts: { [secondAdjustment]: change }, stages: {} };
+    const raw = JSON.stringify(saved, null, 2);
+    await open(raw);
+    const before = await cards.allTextContents();
+    await stage.click();
+    await shiftStageBy(page, 5);
+    assert.match(await page.locator("#custom-alert.opacity-100").innerText(), /一括調整できません/);
+    assert.equal(await stored(), raw);
+    assert.deepEqual(await cards.allTextContents(), before);
+    assert.deepEqual(await page.evaluate(async () =>
+      (await import("./js/timetable/model.js")).state.scheduleAdjustments), saved);
   }
 });

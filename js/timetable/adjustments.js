@@ -135,21 +135,31 @@ export function shiftStageSchedule(delta) {
     showToast("対象の出演枠を当初の出演順で選んでください。");
     return;
   }
-  const nextTimes = acts.map((act) => [
-    act.sh * 60 + act.sm + delta,
-    act.eh * 60 + act.em + delta,
-  ]);
-  if (nextTimes.some(([start, end]) => start < 0 || end > 1439)) {
-    showToast("時刻が当日の範囲を超えるため、一括調整できません。");
-    return;
-  }
+  const updates = [];
   for (const act of acts) {
     const key = act.adjustmentKey;
-    const previous = state.scheduleAdjustments.acts[key] || {};
-    const startOffset = (previous.startOffset || 0) + delta;
-    const endOffset = (previous.endOffset || 0) + delta;
-    if (!startOffset && !endOffset && !previous.cancelled) delete state.scheduleAdjustments.acts[key];
-    else state.scheduleAdjustments.acts[key] = { ...previous, startOffset, endOffset };
+    const { startOffset: previousStart = 0, endOffset: previousEnd = 0, ...otherFields } =
+      state.scheduleAdjustments.acts[key] || {};
+    // 表示と同じく数値に変換し、解釈できない分差は書き換えない。
+    const startOffset = Number(previousStart) + delta;
+    const endOffset = Number(previousEnd) + delta;
+    const start = act.originalStartMinute + startOffset;
+    const end = act.originalEndMinute + endOffset;
+    if (!Number.isInteger(startOffset) || !Number.isInteger(endOffset) || start >= end) {
+      showToast("対象の出演枠の開始・終了時刻を確認してください。一括調整できません。");
+      return;
+    }
+    if (start < 0 || end > 1439) {
+      showToast("時刻が当日の範囲を超えるため、一括調整できません。");
+      return;
+    }
+    const hasOtherFields = Object.entries(otherFields).some(([field, value]) => field !== "cancelled" || value !== false);
+    const adjustment = startOffset || endOffset || hasOtherFields ? { ...otherFields, startOffset, endOffset } : null;
+    updates.push([key, adjustment]);
+  }
+  for (const [key, adjustment] of updates) {
+    if (adjustment) state.scheduleAdjustments.acts[key] = adjustment;
+    else delete state.scheduleAdjustments.acts[key];
   }
   if (!saveScheduleAdjustments()) return;
   refreshAdjustedSchedule();
