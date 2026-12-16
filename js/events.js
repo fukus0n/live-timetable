@@ -41,7 +41,7 @@ function makeEventCard(event, { imported = false } = {}) {
   const actions = document.createElement("div");
   actions.className = "mt-4 flex flex-wrap items-center gap-2";
   const openLink = document.createElement("a");
-  openLink.href = `./index.html?event=${encodeURIComponent(event.key)}`;
+  openLink.href = `./index.html?event=${encodeURIComponent(event.key)}${imported ? "&source=imported" : ""}`;
   openLink.className = "rounded-lg bg-purple-600 px-3 py-2 text-[11px] font-bold text-white hover:bg-purple-700";
   openLink.textContent = "タイテを開く";
   actions.appendChild(openLink);

@@ -114,12 +114,22 @@ function restoreSelections() {
 }
 
 async function loadSelectedEvent() {
-  const catalog = await EventLibrary.loadCatalog();
-  const requested = new URLSearchParams(location.search).get("event");
-  const builtin = catalog.find(item => item.key === requested);
+  const params = new URLSearchParams(location.search);
+  const requested = params.get("event");
+  let catalog;
+  let catalogError;
+  try {
+    catalog = await EventLibrary.loadCatalog();
+  } catch (error) {
+    // 収録との重複を確認できないときは、取込カードで明示したイベントだけを開く。
+    if (!requested || params.get("source") !== "imported") throw error;
+    catalogError = error;
+  }
+  const builtin = catalog?.find(item => item.key === requested);
   const imported = requested && !builtin
     ? EventLibrary.getImportedEvent(requested, { forDisplay: true })
     : null;
+  if (!catalog && imported?.event.key !== requested) throw catalogError;
   const selectedEvent = builtin ?? imported?.event ?? catalog[0];
   state.activeEventKey = selectedEvent.key;
   state.activeEventIsImported = Boolean(imported);
