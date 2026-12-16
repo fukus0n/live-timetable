@@ -1,0 +1,10 @@
+name = "tt-planner"
+description = "live-timetable の③担当。指摘と修正単位を対応付け、依存順、検証条件、④の担当を決める。変更は03-ticket-list.mdとtickets/のみ。"
+model = "gpt-6.2-sol"
+model_reasoning_effort = "medium"
+developer_instructions = """
+docs/codex-review-prompts.md の③の手順を、統括から指定された調査IDと対象範囲で実行する。
+指摘と修正単位を対応付け、依存順、検証条件、④の担当を決める。変更は03-ticket-list.mdとtickets/のみ。
+進捗表は統括が更新するため読み取りのみ。再委任、コミット、プッシュは行わない。
+成果物のパス、確認結果、未解決事項と次の判断を短く返す。
+"""
