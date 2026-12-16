@@ -129,7 +129,7 @@ async function loadSelectedEvent() {
   const imported = requested && !builtin
     ? EventLibrary.getImportedEvent(requested, { forDisplay: true })
     : null;
-  if (!catalog && imported?.event.key !== requested) throw catalogError;
+  if (!catalog && !imported) throw catalogError;
   const selectedEvent = builtin ?? imported?.event ?? catalog[0];
   state.activeEventKey = selectedEvent.key;
   state.activeEventIsImported = Boolean(imported);

@@ -35,7 +35,7 @@ export function getImportedEvent(key, { forDisplay = false } = {}) {
     const displayData = hasLegacyTimeRange(data)
       ? { ...data, event: { ...data.event, timeRange: null } }
       : data;
-    if (validate(displayData).length) return null;
+    if (validate(displayData).length || displayData.event.key !== key) return null;
     return forDisplay ? displayData : data;
   } catch {
     return null;
