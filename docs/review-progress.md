@@ -6,12 +6,12 @@
 
 複数工程を続けて進める場合は[統括チャットの開始・再開手順](review-coordinator.md)を使います。統括が担当ごとの完了報告と成果物を確認し、この表と統括メモを更新します。
 
-- 次の作業　調査02は⑤と `main` への反映まで完了。次は03 `local-storage` の①
-- 承認範囲　調査02から作業を再開。02は既存仕様で確認できた不具合の局所修正と回帰テストまで進め、仕様変更・保存互換性に関わる判断は実装前に確認する。01は[合意した方針](reviews/data-validation/03-ticket-list.md#合意した方針)で完了
-- 未回答事項　調査03以降の実行範囲と期間。既存の★・調整データの帰属や保持・削除範囲は関連調査で判断する
-- 直近の検証　02⑤で基準版の回帰テスト2件の失敗を再現し、修正後の全17件が合格。カタログ障害時の取込起動、版26→27の切替失敗時の旧版維持と復旧も独立に確認。[⑤レビュー](reviews/app-model/04-final-review.md)
+- 次の作業　03 `local-storage` の④で [T-001](reviews/local-storage/tickets/T-001.md) を実施中。承認範囲内の7件を依存順に進める
+- 承認範囲　調査03以降は前回提案の調査14終了まで、既存仕様で確認できた不具合の局所修正と回帰テストを進める。仕様変更、保存形式の移行、既存データの帰属や保持・削除範囲は実装前に確認する
+- 未回答事項　同キー時の設定の帰属、設定の保持・削除、旧★、複数タブ競合など。[実装前の判断事項](reviews/local-storage/03-ticket-list.md#実装前の判断事項)を提示し、判断に依存しない修正を進める
+- 直近の検証　03の開始時点で全17件合格。②で保存キー不一致による別イベント誤削除、破損した既存値の無確認置換、調整の保存不一致などを一時Chromiumで確認
 - `develop` と `main` の修正コミット　調査01は両ブランチ共通で [T-002](reviews/data-validation/tickets/T-002.md) が `041b598`、[T-001](reviews/data-validation/tickets/T-001.md) が `762d92d`。調査02の [T-001](reviews/app-model/tickets/T-001.md) は `develop` が `8bffdb3`、`main` が `d527aa1`
-- 次の担当　03①は `tt-investigator`（GPT-6.2 Sol / High）。調査03以降の範囲を確認後に開始する
+- 作業中の担当　03④のT-001は `tt-developer`（GPT-6.2 Sol / High）
 
 ## 1工程ずつ実行する場合
 
@@ -23,7 +23,7 @@
 |---|---|---|---|---|---|---|---|---|---|
 | 01 | JSONデータ形式・バリデーション | `data-validation` | B-02 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/data-validation/01-investigation.md)、`tt-analyst` [②分析](reviews/data-validation/02-findings.md)、`tt-planner` [③チケット一覧](reviews/data-validation/03-ticket-list.md)、`tt-light-fix` [T-002](reviews/data-validation/tickets/T-002.md)、`tt-senior-developer` [T-001](reviews/data-validation/tickets/T-001.md)、`tt-reviewer` [⑤再レビュー](reviews/data-validation/04-final-review.md)。2件合格 |
 | 02 | 起動・イベント読み込み・内部データ構築 | `app-model` | B-01、B-03 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/app-model/01-investigation.md)、`tt-analyst` [②分析](reviews/app-model/02-findings.md)、`tt-planner` [③チケット一覧](reviews/app-model/03-ticket-list.md)、`tt-senior-developer` [T-001](reviews/app-model/tickets/T-001.md)、`tt-reviewer` [⑤レビュー](reviews/app-model/04-final-review.md)。T-001合格、F-002〜005は関連調査へ引き継ぎ |
-| 03 | ブラウザー内データ保存・復元・互換性 | `local-storage` | I-01 | 未 | 未 | 未 | 未 | 未 | [02からの引き継ぎ](reviews/app-model/03-ticket-list.md#指摘への対応)。同キー時の保存値の帰属、旧★と調整の保持・削除範囲 |
+| 03 | ブラウザー内データ保存・復元・互換性 | `local-storage` | I-01 | 済 | 済 | 済 | 進 0/7 | 未 | `tt-investigator` [①調査](reviews/local-storage/01-investigation.md)、`tt-analyst` [②分析](reviews/local-storage/02-findings.md)、`tt-planner` [③チケット一覧](reviews/local-storage/03-ticket-list.md)。`tt-developer` が [T-001](reviews/local-storage/tickets/T-001.md) を実施中 |
 | 04 | イベント一覧・取込・管理・書き出し | `event-library` | A-01、A-02、A-03、A-04 | 未 | 未 | 未 | 未 | 未 | [app-model/F-002](reviews/app-model/03-ticket-list.md#指摘への対応)。収録と取込のキーが衝突した場合のカード・削除・書き出し |
 | 05 | 画面遷移・日付切替・エリア絞り込み | `navigation-filter` | C-01、C-03 | 未 | 未 | 未 | 未 | 未 | — |
 | 06 | 全体タイムテーブル描画 | `timeline-grid` | C-02 | 未 | 未 | 未 | 未 | 未 | — |
