@@ -365,6 +365,99 @@ async function activeCache(page) {
   return page.evaluate(async () => (await caches.match(new URL("./active-data", location.href))).text());
 }
 
+for (const offline of [true, false]) {
+  const failure = offline ? "オフラインでカタログだけが未保存" : "カタログが503・不正JSON・検証エラー";
+  test(`${failure}でも取込カードから開け、再読込でも★を復元する`, async t => {
+    const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("builtin", null)), offline ? "allow" : "block");
+    if (offline) {
+      await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
+    }
+    assert.equal(await page.locator("#builtin-events a").getAttribute("href"), "./index.html?event=builtin");
+    const data = rangeEvent("my-test", null);
+    await importEvent(page, data);
+    const link = page.locator("#imported-events a");
+    await link.click();
+    await checkTimetable(page, data);
+    await page.locator("#stage-columns .cursor-pointer").first().click();
+    const saved = () => page.evaluate(() => [
+      localStorage.getItem("morimori.custom-event.my-test"), localStorage.getItem("gg_fes_acts_my-test"),
+    ]);
+    const before = await saved();
+    assert.equal(before[0], JSON.stringify(data));
+    assert.ok(before[1]);
+
+    if (offline) {
+      assert.ok(await page.evaluate(async name => (await caches.open(name)).delete("./data/event-catalog.json"),
+        await activeCache(page)));
+      await page.context().setOffline(true);
+    }
+    const failures = offline ? [null] : [{ status: 503 }, { body: "{" }, { json: { events: [] } }];
+    for (const response of failures) {
+      if (response) await page.route("**/data/event-catalog.json", route => route.fulfill(response));
+      await page.goto(base + "events.html");
+      await page.locator("#offline-storage-summary").filter({ hasText: "保存状態を確認できませんでした" }).waitFor();
+      await link.click();
+      for (const reload of [false, true]) {
+        if (reload) await page.reload();
+        await checkTimetable(page, data);
+        assert.equal(new URL(page.url()).searchParams.get("source"), "imported");
+        const imported = await page.evaluate(async () => (await import("./js/timetable/model.js")).state.activeEventIsImported);
+        assert.equal(imported, true);
+        assert.equal(await page.locator("#stage-columns .fa-star").count(), 1);
+        assert.equal(await page.locator("#check-event-updates").evaluate(button => button.hidden), true);
+        assert.deepEqual(await saved(), before);
+      }
+      if (response) await page.unroute("**/data/event-catalog.json");
+    }
+  });
+}
+
+test("カタログ障害時は取込の明示と有効な本文キーの一致がなければ元のエラーを表示する", async t => {
+  const { page, base } = await rangePage(t, new Map());
+  const data = rangeEvent("my-test", null);
+  await importEvent(page, data);
+  await page.locator("#imported-events a").waitFor();
+  await page.route("**/data/event-catalog.json", route => route.fulfill({ status: 503 }));
+  const checkError = async query => {
+    await page.goto(base + "index.html?" + query);
+    assert.match(await page.locator("#data-load-error[role=alert]").textContent(), /イベント一覧を読み込めません/);
+  };
+  for (const query of ["", "event=my-test&source=builtin", "source=imported",
+    "event=&source=imported", "event=unknown&source=imported"]) {
+    await checkError(query);
+  }
+  for (const raw of ["{", JSON.stringify(rangeEvent("broken", true)), JSON.stringify(rangeEvent("other", null))]) {
+    await page.evaluate(text => localStorage.setItem("morimori.custom-event.broken", text), raw);
+    await checkError("event=broken&source=imported");
+  }
+  await checkError("event=my-test");
+  await page.unroute("**/data/event-catalog.json");
+  await page.reload();
+  await checkTimetable(page, data);
+});
+
+test("カタログが正常なら取込カードでも同キーの収録を優先し、収録本文の失敗を隠さない", async t => {
+  const builtin = rangeEvent("my-test", null);
+  builtin.event.name = "後から収録";
+  const overrides = rangeCatalog(rangeEvent("first", null));
+  const { page, base } = await rangePage(t, overrides);
+  await importEvent(page, rangeEvent("my-test", null));
+  await page.locator("#imported-events a").waitFor();
+  for (const [file, body] of rangeCatalog(builtin)) overrides.set(file, body);
+  await page.reload();
+  await page.locator("#imported-events a").click();
+  await checkTimetable(page, builtin);
+  for (const [body, reason] of [
+    [null, /HTTP 404/], ["{", /JSON/], [JSON.stringify(rangeEvent("my-test", true)), /event.timeRange/],
+    [JSON.stringify(rangeEvent("other", null)), /一致しません/],
+  ]) {
+    if (body === null) overrides.delete("data/my-test.json");
+    else overrides.set("data/my-test.json", body);
+    await page.reload();
+    assert.match(await page.locator("#data-load-error[role=alert]").textContent(), reason);
+  }
+});
+
 test("収録更新で後の timeRange が不正なら全件の旧版を維持し、修正後に一括で更新できる", async t => {
   const first = rangeEvent("test-first", null);
   const last = rangeEvent("test-last", undefined);
