@@ -1,7 +1,7 @@
 import { pxPerMinute, headerHeight, $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender } from "./ui.js";
 import { state } from "./model.js";
 
-let editingManualEntryId = "";
+let editingManualEntryId = null;
 let currentPersonalEntryMode = "column";
 
 export function renderManualEntryCard(container, entry, lane, laneCount) {
@@ -20,21 +20,39 @@ export function renderManualEntryCard(container, entry, lane, laneCount) {
   container.appendChild(card);
 }
 
-export function openManualEntryForm(entryId = "") {
+export function openManualEntryForm(entryId = null) {
   openPersonalEntryForm("column", entryId);
 }
 
-export function openScheduleMemoForm(entryId = "") {
+export function openScheduleMemoForm(entryId = null) {
   openPersonalEntryForm("memo", entryId);
 }
 
-function openPersonalEntryForm(mode, entryId) {
-  currentPersonalEntryMode = mode;
+function findEditablePersonalEntry(mode, entryId) {
   const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
-  const entry = entryId ? sourceEntries.find((item) => item.id === entryId) : null;
-  if (entryId && !entry) return;
+  const matchesId = (entry) => entry?.id === entryId;
+  const matches = typeof entryId === "string" && entryId.trim() ? sourceEntries.filter(matchesId) : [];
+  if (matches.length === 1) {
+    const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
+    try {
+      // 表示範囲や日付の条件で復元時に除外された行も、保存先では同じIDを持ち得る。
+      const savedEntries = JSON.parse(localStorage.getItem(storageKey));
+      if (Array.isArray(savedEntries) && savedEntries.filter(matchesId).length === 1) return matches[0];
+    } catch {
+      // 保存先で対象を確認できない場合も操作を止める。
+    }
+  }
+  showToast("予定を特定できないため、編集・削除できません。");
+  return null;
+}
 
-  editingManualEntryId = entry?.id || "";
+function openPersonalEntryForm(mode, entryId) {
+  const isEditing = entryId !== null;
+  const entry = isEditing ? findEditablePersonalEntry(mode, entryId) : null;
+  if (isEditing && !entry) return;
+
+  currentPersonalEntryMode = mode;
+  editingManualEntryId = entry?.id ?? null;
   const label = mode === "memo" ? "予定メモ" : "手入力の予定";
   $("manual-entry-title").textContent = entry ? `${label}を編集` : `${label}を追加`;
   const day = state.eventDays.find((item) => item.key === state.currentDay);
@@ -68,7 +86,7 @@ function openPersonalEntryForm(mode, entryId) {
 
 export function closeManualEntryForm() {
   $("manual-entry-modal").classList.add("hidden");
-  editingManualEntryId = "";
+  editingManualEntryId = null;
   currentPersonalEntryMode = "column";
 }
 
@@ -92,19 +110,21 @@ export function saveManualEntry(event) {
   }
 
   const mode = currentPersonalEntryMode;
-  const wasEditing = Boolean(editingManualEntryId);
+  const wasEditing = editingManualEntryId !== null;
+  const editedEntry = wasEditing ? findEditablePersonalEntry(mode, editingManualEntryId) : null;
+  if (wasEditing && !editedEntry) return;
   const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
   const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
   const entry = {
-    id: editingManualEntryId || (window.crypto?.randomUUID?.() ?? `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`),
+    id: editingManualEntryId ?? (window.crypto?.randomUUID?.() ?? `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`),
     dayKey: state.currentDay,
     name,
     start,
     end,
     note: $("manual-entry-note").value.trim(),
   };
-  const nextEntries = editingManualEntryId
-    ? sourceEntries.map((item) => item.id === editingManualEntryId ? entry : item)
+  const nextEntries = editedEntry
+    ? sourceEntries.map((item) => item === editedEntry ? entry : item)
     : [...sourceEntries, entry];
   try {
     localStorage.setItem(storageKey, JSON.stringify(nextEntries));
@@ -122,11 +142,14 @@ export function saveManualEntry(event) {
 }
 
 export function deleteManualEntry() {
-  if (!editingManualEntryId || !window.confirm("この予定を削除しますか？")) return;
+  if (editingManualEntryId === null) return;
   const mode = currentPersonalEntryMode;
+  if (!findEditablePersonalEntry(mode, editingManualEntryId) || !window.confirm("この予定を削除しますか？")) return;
+  const entry = findEditablePersonalEntry(mode, editingManualEntryId);
+  if (!entry) return;
   const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
   const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
-  const nextEntries = sourceEntries.filter((item) => item.id !== editingManualEntryId);
+  const nextEntries = sourceEntries.filter((item) => item !== entry);
   try {
     localStorage.setItem(storageKey, JSON.stringify(nextEntries));
     if (mode === "memo") state.scheduleMemos = nextEntries;
