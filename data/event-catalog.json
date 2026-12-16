@@ -1,0 +1,16 @@
+{
+  "events": [
+    {
+      "key": "ggf-2026",
+      "name": "GIRLS GIRLS FESTIVAL 2026",
+      "shortName": "GGF 2026",
+      "dataUrl": "./data/festival-data.json"
+    },
+    {
+      "key": "tif-2016",
+      "name": "TOKYO IDOL FESTIVAL 2016",
+      "shortName": "TIF 2016",
+      "dataUrl": "./data/tif2016-data.json"
+    }
+  ]
+}

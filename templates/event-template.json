@@ -1,0 +1,46 @@
+{
+  "event": {
+    "key": "my-live-2026",
+    "name": "イベント名",
+    "shortName": "短縮名",
+    "timeRange": {
+      "start": "09:00",
+      "end": "22:00"
+    },
+    "days": [
+      {
+        "key": "day1",
+        "date": {
+          "day": 1,
+          "weekday": "土"
+        }
+      }
+    ]
+  },
+  "stages": [
+    {
+      "key": "main-stage",
+      "name": "メインステージ",
+      "category": "live"
+    }
+  ],
+  "artists": [
+    {
+      "key": "artist-a",
+      "name": "出演者名",
+      "yomi": "しゅつえんしゃめい",
+      "note": "出演権争奪戦優勝などの備考（任意）"
+    }
+  ],
+  "schedule": {
+    "day1": {
+      "main-stage": [
+        {
+          "artistKey": "artist-a",
+          "start": "10:00",
+          "end": "10:25"
+        }
+      ]
+    }
+  }
+}

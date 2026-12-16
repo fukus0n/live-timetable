@@ -1,0 +1,12 @@
+{
+  "name": "live-timetable",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/offline.test.cjs",
+    "build:css": "powershell -ExecutionPolicy Bypass -File scripts/build-offline-css.ps1"
+  },
+  "devDependencies": {
+    "playwright": "^1.54.2"
+  }
+}

@@ -1,0 +1,249 @@
+import { $, timeToMinutes, showToast } from "./ui.js";
+import * as EventLibrary from "../shared/event-library.js";
+
+export const state = {
+  startHour: 10,
+  endHour: 22,
+  currentDay: null,
+  get currentSchedules() {
+    return this.schedulesByDay[this.currentDay] ?? [];
+  },
+  schedulesByDay: {},
+  actsById: new Map(),
+  artists: new Map(),
+  stages: [],
+  eventDays: [],
+  selectedActMap: new Map(),
+  visibleStageIds: new Set(),
+  activeTab: "schedule",
+  scheduleMode: "all",
+  myScheduleStyle: "list",
+  isScheduleAdjustMode: false,
+  simulationMinutes: 600,
+  isRealtimeMode: false,
+};
+
+let originalSlots = [];
+let baseStartHour, baseEndHour;
+let savedAdjustmentState;
+
+export function stageAdjustmentKey(dayKey, stageId) {
+  return `${dayKey}:${state.stages[stageId].key}`;
+}
+export function getStageAdjustment(dayKey, stageId) {
+  return state.scheduleAdjustments.stages[stageAdjustmentKey(dayKey, stageId)] || {
+    cancelled: false,
+  };
+}
+export function saveScheduleAdjustments() {
+  try {
+    const serialized = JSON.stringify(state.scheduleAdjustments);
+    localStorage.setItem(state.scheduleAdjustmentStorageKey, serialized);
+    savedAdjustmentState = serialized;
+    return true;
+  } catch {
+    state.scheduleAdjustments = JSON.parse(savedAdjustmentState);
+    showToast("調整内容を保存できませんでした。端末の空き容量を確認してください。");
+    return false;
+  }
+}
+
+// 元の時刻とIDは固定し、調整時だけ全日程の表示データを作り直す。
+export function rebuildSchedule() {
+  let first = baseStartHour * 60;
+  let last = baseEndHour * 60;
+  const byDay = Object.fromEntries(state.eventDays.map(day => [day.key, []]));
+  state.actsById.clear();
+  for (const slot of originalSlots) {
+    const change = state.scheduleAdjustments.acts[slot.adjustmentKey] || {};
+    const stage = getStageAdjustment(slot.dayKey, slot.stageId);
+    const start = slot.originalStartMinute + (Number(change.startOffset) || 0);
+    const end = slot.originalEndMinute + (Number(change.endOffset) || 0);
+    first = Math.min(first, start);
+    last = Math.max(last, end);
+    const act = {
+      ...slot,
+      sh: Math.floor(start / 60), sm: start % 60,
+      eh: Math.floor(end / 60), em: end % 60,
+      isTimeAdjusted: Boolean(change.startOffset || change.endOffset),
+      isCancelled: Boolean(stage.cancelled || change.cancelled),
+      cancelledByStage: Boolean(stage.cancelled),
+    };
+    byDay[slot.dayKey].push(act);
+    state.actsById.set(slot.id, act);
+  }
+  state.startHour = Math.floor(first / 60);
+  state.endHour = Math.ceil(last / 60);
+  for (const act of state.actsById.values()) {
+    act.startMin = (act.sh - state.startHour) * 60 + act.sm;
+    act.endMin = (act.eh - state.startHour) * 60 + act.em;
+  }
+  state.schedulesByDay = byDay;
+}
+
+function makeSlots(schedule, stageIds) {
+  return state.eventDays.flatMap(({ key: dayKey }, dayIndex) =>
+    Object.entries(schedule[dayKey]).flatMap(([stageKey, slots]) =>
+      slots.map(({ artistKey, start, end, detail }) => {
+        const stageId = stageIds.get(stageKey);
+        const [sh, sm] = start.split(":").map(Number);
+        const [eh, em] = end.split(":").map(Number);
+        return {
+          dayKey, stageId, groupId: artistKey, detail,
+          originalStartMinute: timeToMinutes(start),
+          originalEndMinute: timeToMinutes(end),
+          id: `${dayKey}:${stageKey}:${artistKey}:${start}`,
+          legacyId: `d${dayIndex + 1}_${stageId}_${artistKey}_${sh}${sm}`,
+          adjustmentKey: `${dayKey}:${stageKey}:${artistKey}:${sh}:${sm}:${eh}:${em}`,
+        };
+      }),
+    ),
+  );
+}
+
+function restoreSelections() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(state.selectionStorageKey) || "{}");
+    for (const { id, legacyId } of originalSlots) {
+      const level = saved?.[id] ?? saved?.[legacyId];
+      if (level === 1 || level === 2) state.selectedActMap.set(id, level);
+    }
+  } catch {
+    showToast("保存済みの★を読み込めませんでした。");
+  }
+}
+
+async function loadSelectedEvent() {
+  const catalog = await EventLibrary.loadCatalog();
+  const requested = new URLSearchParams(location.search).get("event");
+  const builtin = catalog.find(item => item.key === requested);
+  const imported = requested && !builtin ? EventLibrary.getImportedEvent(requested) : null;
+  const selectedEvent = builtin ?? imported?.event ?? catalog[0];
+  state.activeEventKey = selectedEvent.key;
+  state.activeEventIsImported = Boolean(imported);
+  const eventName = $("event-name-display");
+  eventName.textContent = selectedEvent.shortName || selectedEvent.name;
+  eventName.title = selectedEvent.name;
+
+  let festivalData = imported;
+  if (!festivalData) {
+    const response = await fetch(selectedEvent.dataUrl);
+    if (!response.ok)
+      throw new Error(`${selectedEvent.name}のJSONを読み込めません (HTTP ${response.status})。`);
+    festivalData = await response.json();
+  }
+  const errors = EventLibrary.validate(festivalData);
+  if (errors.length) throw new Error(errors[0]);
+  if (festivalData.event.key !== selectedEvent.key)
+    throw new Error("イベント一覧のkeyとJSON内のevent.keyが一致しません。");
+  return festivalData;
+}
+
+function restoreAdjustments() {
+  try {
+    const savedAdjustments = JSON.parse(localStorage.getItem(state.scheduleAdjustmentStorageKey) || "{}");
+    state.scheduleAdjustments = {
+      acts: savedAdjustments?.acts && typeof savedAdjustments.acts === "object" ? savedAdjustments.acts : {},
+      stages: savedAdjustments?.stages && typeof savedAdjustments.stages === "object" ? savedAdjustments.stages : {},
+    };
+  } catch {
+    state.scheduleAdjustments = { acts: {}, stages: {} };
+  }
+  savedAdjustmentState = JSON.stringify(state.scheduleAdjustments);
+}
+
+function restorePersonalEntries() {
+  const validDayKeys = new Set(state.eventDays.map((day) => day.key));
+  const loadLocalEntries = (storageKey) => {
+    try {
+      const savedEntries = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      return Array.isArray(savedEntries)
+        ? savedEntries.filter((entry) =>
+            typeof entry?.id === "string" &&
+            typeof entry?.name === "string" &&
+            (typeof entry?.note === "string" || entry?.note === undefined) &&
+            validDayKeys.has(entry?.dayKey) &&
+            /^\d{2}:\d{2}$/.test(entry?.start) &&
+            /^\d{2}:\d{2}$/.test(entry?.end) &&
+            timeToMinutes(entry.start) >= state.eventStartMinute &&
+            timeToMinutes(entry.end) <= state.eventEndMinute &&
+            timeToMinutes(entry.start) < timeToMinutes(entry.end),
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  };
+  state.manualEntries = loadLocalEntries(state.manualStorageKey);
+  state.scheduleMemos = loadLocalEntries(state.memoStorageKey);
+}
+
+function createStages(stages) {
+  const liveColors = [
+    "orange",
+    "emerald",
+    "lime",
+    "sky",
+    "blue",
+    "purple",
+    "rose",
+    "amber",
+  ];
+  const result = stages.map(({ key, name, category }, id) => {
+    const color =
+      category === "live"
+        ? liveColors[id % liveColors.length]
+        : category === "tokuten"
+          ? "rose"
+          : "amber";
+    return {
+      id,
+      key,
+      name,
+      category,
+      color,
+      bg: "bg-" + color + "-50" + (category === "ennichi" ? "/50" : ""),
+      border: "border-" + color + "-200",
+      text: "text-" + color + "-600",
+      accent: "bg-" + color + "-500",
+    };
+  });
+  result.push({
+    id: result.length,
+    key: "manual",
+    name: "手入力",
+    category: "manual",
+    color: "purple",
+    bg: "bg-purple-50",
+    border: "border-purple-200",
+    text: "text-purple-700",
+    accent: "bg-purple-600",
+  });
+  return result;
+}
+
+export async function initData() {
+  const { event, artists, stages, schedule } = await loadSelectedEvent();
+  document.title = `${event.name} マイタイテ`;
+  const range = event.timeRange ?? { start: "10:00", end: "22:00" };
+  state.eventStartMinute = timeToMinutes(range.start);
+  state.eventEndMinute = timeToMinutes(range.end);
+  baseStartHour = Math.floor(state.eventStartMinute / 60);
+  baseEndHour = Math.ceil(state.eventEndMinute / 60);
+  state.eventDays = event.days;
+  state.selectionStorageKey = `gg_fes_acts_${event.key}`;
+  state.scheduleAdjustmentStorageKey = `morimori_adjustments_${event.key}`;
+  state.manualStorageKey = `morimori_manual_${event.key}`;
+  state.memoStorageKey = `morimori_memos_${event.key}`;
+  state.artists = new Map(artists.map(artist => [
+    artist.key, { yomi: "", note: "", ...artist },
+  ]));
+  state.stages = createStages(stages);
+  const stageIds = new Map(stages.map(({ key }, index) => [key, index]));
+  originalSlots = makeSlots(schedule, stageIds);
+
+  restoreAdjustments();
+  restorePersonalEntries();
+  restoreSelections();
+  rebuildSchedule();
+}

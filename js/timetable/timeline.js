@@ -1,0 +1,440 @@
+import { pxPerMinute, headerHeight, $, escapeHtml, formatTime, timeToMinutes, getStageIcon } from "./ui.js";
+import { state, getStageAdjustment } from "./model.js";
+import { toggleActSelect } from "./selection.js";
+import { openActAdjustment, openStageAdjustment } from "./adjustments.js";
+import { renderManualEntryCard, openManualEntryForm } from "./personal.js";
+import { showArtistDetailModal } from "./artists.js";
+
+function getActCardTitle(act, name) {
+  const artistNote = state.artists.get(act.groupId)?.note;
+  const detail = String(act.detail || "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .trim();
+  const title = artistNote ? `${name}（${artistNote}）` : name;
+  return detail ? `${title}\n${detail}` : title;
+}
+
+export function createTimeAxis(containerId, hasHeader) {
+  const axis = $(containerId);
+  axis.innerHTML = "";
+  const spacer = document.createElement("div");
+  spacer.className = "border-b border-slate-200 select-none sticky top-0";
+  spacer.style.height = hasHeader ? `${headerHeight}px` : "0px";
+  axis.appendChild(spacer);
+
+  for (let m = 0; m <= (state.endHour - state.startHour) * 60; m += 30) {
+    const tick = document.createElement("div");
+    tick.className =
+      "absolute right-1 text-slate-400 font-outfit text-[9.5px] font-black select-none pointer-events-none";
+    tick.style.top = `${m * pxPerMinute + (hasHeader ? headerHeight : 0)}px`;
+    tick.innerText = `${String(state.startHour + Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    axis.appendChild(tick);
+  }
+}
+
+function setupCardEvents(card, actId, groupId, isMyGrid) {
+  let timer = null,
+    hold = false,
+    startX = 0,
+    startY = 0;
+  card.onpointerdown = (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    hold = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    timer = setTimeout(() => {
+      hold = true;
+      if (state.isScheduleAdjustMode && !isMyGrid) openActAdjustment(actId);
+      else showArtistDetailModal(groupId);
+    }, 500);
+  };
+  card.onpointermove = (e) => {
+    if (
+      timer &&
+      Math.hypot(e.clientX - startX, e.clientY - startY) > 10
+    ) {
+      clearTimeout(timer);
+      timer = null;
+      hold = true;
+    }
+  };
+  card.onpointerup = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (!hold) {
+      if (state.isScheduleAdjustMode && !isMyGrid) {
+        openActAdjustment(actId);
+      } else {
+        toggleActSelect(actId);
+      }
+    }
+  };
+  card.onpointercancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+}
+
+function appendTimelineGridLines(container, totalMinutes, topOffset) {
+  for (let minute = 30; minute < totalMinutes; minute += 30) {
+    const line = document.createElement("div");
+    line.className =
+      "absolute left-0 right-0 border-t border-slate-100 pointer-events-none";
+    line.style.top = `${minute * pxPerMinute + topOffset}px`;
+    container.appendChild(line);
+  }
+}
+
+function createScheduleCardShell(act, stage, level, isMyGrid) {
+  const card = document.createElement("div");
+  const baseClass =
+    "absolute left-1 right-1 p-1 rounded border flex flex-col justify-between transition-all duration-200 cursor-pointer select-none overflow-hidden hover:brightness-95 z-10";
+  const stateClass = isMyGrid
+    ? `${stage.bg} ${stage.border} ${level === 2 ? "ring-2 ring-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.6)]" : "ring-1 ring-amber-400 shadow-[0_0_3px_rgba(245,158,11,0.3)]"}`
+    : level === 2
+      ? "bg-amber-100 border-amber-500 ring-2 ring-amber-500/80 shadow-md"
+      : level === 1
+        ? "bg-amber-50 border-amber-400 ring-1 ring-amber-400/50 shadow-sm"
+        : `bg-white ${stage.border} hover:shadow-xs`;
+
+  card.className = `${baseClass} ${stateClass}`;
+  card.style.top = `${act.startMin * pxPerMinute + (isMyGrid ? 2 : headerHeight + 2)}px`;
+  card.style.height = `${(act.endMin - act.startMin) * pxPerMinute - 4}px`;
+  const artist = state.artists.get(act.groupId);
+  card.title = getActCardTitle(act, artist.name);
+  if (act.isCancelled) {
+    card.classList.add("opacity-60", "grayscale");
+    card.title += "\n中止";
+  } else if (act.isTimeAdjusted) {
+    card.title += `\n変更後: ${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}`;
+  }
+  setupCardEvents(card, act.id, act.groupId, isMyGrid);
+
+  return card;
+}
+
+function packActsAlgorithm(acts) {
+  const pack = (list) => {
+    const columns = [];
+    list.forEach((act) => {
+      let placed = false;
+      for (let col of columns) {
+        if (
+          !col.some(
+            (placedAct) =>
+              act.startMin < placedAct.endMin &&
+              act.endMin > placedAct.startMin,
+          )
+        ) {
+          col.push(act);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) columns.push([act]);
+    });
+    return columns;
+  };
+  const sorted = [...acts].sort((a, b) => a.startMin - b.startMin);
+  const colsA = pack(sorted);
+
+  const highPriority = sorted.filter(
+    (e) => state.selectedActMap.get(e.id) === 2,
+  );
+  const lowPriority = sorted.filter(
+    (e) => state.selectedActMap.get(e.id) === 1,
+  );
+  const colsB = pack([...highPriority, ...lowPriority]);
+
+  return colsB.length <= colsA.length ? colsB : colsA;
+}
+
+// 重なる予定だけを横に並べる。次の予定が離れていれば再び列幅いっぱいに表示する。
+function positionSlots(items, startOf, endOf) {
+  const lanes = [];
+  let cluster;
+  let clusterEnd = -Infinity;
+  return items.sort((a, b) => startOf(a) - startOf(b)).map(item => {
+    const start = startOf(item);
+    const end = endOf(item);
+    if (start >= clusterEnd) {
+      lanes.length = 0;
+      cluster = { count: 0 };
+    }
+    const free = lanes.findIndex(until => until <= start);
+    const lane = free < 0 ? lanes.length : free;
+    lanes[lane] = end;
+    clusterEnd = Math.max(clusterEnd, end);
+    cluster.count = lanes.length;
+    return { item, lane, cluster };
+  });
+}
+
+export function renderGrid() {
+  const container = $("stage-columns");
+  container.innerHTML = "";
+  const activeStages = state.stages.filter((s) => state.visibleStageIds.has(s.id));
+  const totalMinutes = (state.endHour - state.startHour) * 60;
+  $("timeline-grid").style.height =
+    `${totalMinutes * pxPerMinute + headerHeight}px`;
+
+  const colWidthPercent = 100 / activeStages.length;
+
+  activeStages.forEach((stage) => {
+    const col = document.createElement("div");
+    col.className = `flex-1 relative border-r border-slate-200/80 min-w-[125px] ${stage.bg}/10`;
+    col.style.width = `${colWidthPercent}%`;
+
+    const icon = getStageIcon(stage.category);
+    const header = document.createElement("div");
+    const isManualStage = stage.category === "manual";
+    const stageAdjustment = isManualStage
+      ? null
+      : getStageAdjustment(state.currentDay, stage.id);
+    const stageIsCancelled = Boolean(stageAdjustment?.cancelled);
+    header.className = `h-[22px] sticky top-0 stage-header-sticky ${stageIsCancelled ? "bg-slate-500" : stage.accent} text-white flex items-center ${isManualStage || state.isScheduleAdjustMode ? "justify-between" : "justify-center"} font-black px-1 shadow-sm select-none border-b border-black/10`;
+    if (isManualStage) {
+      header.innerHTML = `<div class="text-[9px] font-black tracking-tight leading-none">✍ 手入力</div>`;
+      const addButton = document.createElement("button");
+      addButton.type = "button";
+      addButton.className = "rounded bg-white/20 px-1 py-0.5 text-[8px] leading-none hover:bg-white/30";
+      addButton.textContent = "+追加";
+      addButton.onclick = (event) => {
+        event.stopPropagation();
+        openManualEntryForm();
+      };
+      header.appendChild(addButton);
+    } else {
+      header.innerHTML = `<div class="min-w-0 truncate text-[9px] font-black tracking-tight leading-none">${stageIsCancelled ? "中止 " : icon} ${stage.name.replace(" STAGE", "")}</div>`;
+      if (state.isScheduleAdjustMode) {
+        header.onclick = () => openStageAdjustment(stage.id);
+        const adjustButton = document.createElement("button");
+        adjustButton.type = "button";
+        adjustButton.className = "ml-1 shrink-0 rounded bg-white/20 px-1 py-0.5 text-[8px] leading-none hover:bg-white/30";
+        adjustButton.textContent = "調整";
+        adjustButton.onclick = (event) => {
+          event.stopPropagation();
+          openStageAdjustment(stage.id);
+        };
+        header.appendChild(adjustButton);
+      }
+    }
+    col.appendChild(header);
+
+    appendTimelineGridLines(col, totalMinutes, headerHeight);
+
+    if (isManualStage) {
+      const positions = positionSlots(
+        state.manualEntries.filter(entry => entry.dayKey === state.currentDay),
+        entry => timeToMinutes(entry.start),
+        entry => timeToMinutes(entry.end),
+      );
+      positions.forEach(({ item, lane, cluster }) =>
+        renderManualEntryCard(col, item, lane, cluster.count),
+      );
+      container.appendChild(col);
+      return;
+    }
+
+    const positions = positionSlots(
+      state.currentSchedules.filter(act => act.stageId === stage.id),
+      act => act.startMin,
+      act => act.endMin,
+    );
+    positions.forEach(({ item: act, lane, cluster }) => {
+      const duration = act.endMin - act.startMin;
+      const level = state.selectedActMap.get(act.id) || 0;
+      const name = state.artists.get(act.groupId).name;
+
+      const card = createScheduleCardShell(act, stage, level, false);
+      if (cluster.count > 1) {
+        card.style.left = `calc(${100 * lane / cluster.count}% + 1px)`;
+        card.style.right = `calc(${100 * (cluster.count - lane - 1) / cluster.count}% + 1px)`;
+      }
+
+      const textColor =
+        level > 0 ? "text-amber-950 font-bold" : "text-slate-800";
+      const timeColor = level > 0 ? "text-amber-700" : "text-slate-400";
+      const starsHtml =
+        level === 2
+          ? `<i class="fa-solid fa-star text-amber-500 text-[9px] mt-0.5"></i><i class="fa-solid fa-star text-amber-500 text-[9px] mt-0.5 ml-px"></i>`
+          : level === 1
+            ? `<i class="fa-solid fa-star text-amber-500 text-[9px] mt-0.5"></i>`
+            : "";
+      const starsSmall =
+        level === 2
+          ? `<i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0"></i><i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0 ml-px"></i>`
+          : level === 1
+            ? `<i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0"></i>`
+            : "";
+
+      const statusBadge = act.isCancelled
+        ? `<span class="slot-status rounded bg-slate-500 px-1 text-white">中止</span>`
+        : act.isTimeAdjusted
+          ? `<span class="slot-status rounded bg-amber-100 px-1 text-amber-700">変更</span>`
+          : "";
+      if (duration >= 20) {
+        card.innerHTML = `<div class="flex items-start justify-between"><span class="text-[8px] font-outfit font-bold ${timeColor}">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span><div class="flex shrink-0">${statusBadge}${starsHtml}</div></div><div class="text-[10px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${act.isCancelled ? "line-through text-slate-500" : textColor}">${name}</div>`;
+      } else {
+        card.innerHTML = `<div class="flex items-center justify-between h-full gap-1 min-w-0"><div class="text-[9px] tracking-tight leading-tight ${act.isCancelled ? "line-through text-slate-500" : textColor} flex items-start gap-0.5 min-w-0 flex-1"><div class="flex shrink-0">${act.isCancelled ? "" : starsSmall}</div><span class="line-clamp-2 break-all">${name}</span></div><div class="flex flex-col text-[7.5px] leading-none font-outfit font-bold shrink-0 ${timeColor} text-right"><span>${formatTime(act.sh, act.sm)}</span><span class="mt-0.5">${formatTime(act.eh, act.em)}</span><span class="mt-0.5 font-sans">${statusBadge}</span></div></div>`;
+      }
+      col.appendChild(card);
+    });
+    container.appendChild(col);
+  });
+
+  sizeTimelineGrid("timeline-grid", "stage-columns", "current-time-line", "timeline-scroll-container");
+}
+
+function sizeTimelineGrid(gridId, columnsId, nowLineId, scrollId) {
+  const grid = $(gridId);
+  const columns = $(columnsId);
+  const nowLine = $(nowLineId);
+  const scroll = $(scrollId);
+  const stageWidth = Math.max(
+    scroll.clientWidth - 40,
+    columns.children.length * 125,
+  );
+  const totalWidth = stageWidth + 40;
+
+  grid.style.width = `${totalWidth}px`;
+  grid.style.minWidth = `${totalWidth}px`;
+  grid.style.flex = "none";
+  columns.style.width = `${stageWidth}px`;
+  columns.style.minWidth = `${stageWidth}px`;
+  columns.style.flex = "none";
+  nowLine.style.left = "0";
+  nowLine.style.right = "auto";
+  nowLine.style.width = `${totalWidth}px`;
+}
+
+window.addEventListener("resize", () => {
+  sizeTimelineGrid("timeline-grid", "stage-columns", "current-time-line", "timeline-scroll-container");
+  sizeTimelineGrid("my-timeline-grid", "my-stage-columns", "my-current-time-line", "my-grid-scroll-container");
+});
+
+function renderMyGrid(myActs) {
+  const container = $("my-stage-columns");
+  container.innerHTML = "";
+  createTimeAxis("my-time-axis", false);
+  const packedData = packActsAlgorithm(myActs);
+  const totalMinutes = (state.endHour - state.startHour) * 60;
+  $("my-timeline-grid").style.height = `${totalMinutes * pxPerMinute}px`;
+
+  packedData.forEach((columnActs) => {
+    const col = document.createElement("div");
+    col.className =
+      "flex-1 relative border-r border-slate-200/80 min-w-[125px] bg-slate-50/10";
+    col.style.width = `${100 / packedData.length}%`;
+
+    appendTimelineGridLines(col, totalMinutes, 0);
+
+    columnActs.forEach((act) => {
+      const duration = act.endMin - act.startMin;
+      const stage = state.stages[act.stageId];
+      const level = state.selectedActMap.get(act.id);
+      const status = act.isCancelled ? "【中止】" : act.isTimeAdjusted ? "【変更】" : "";
+      const name = status + state.artists.get(act.groupId).name;
+
+      const card = createScheduleCardShell(act, stage, level, true);
+
+      const icon = getStageIcon(stage.category);
+      const badge = `<span class="text-[7px] font-bold px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase shrink-0 scale-75 origin-left">${icon}${stage.name.replace(" STAGE", "")}</span>`;
+      const starsHtml =
+        level === 2
+          ? `<i class="fa-solid fa-star text-amber-500 text-[9px]"></i><i class="fa-solid fa-star text-amber-500 text-[9px] ml-px"></i>`
+          : `<i class="fa-solid fa-star text-amber-500 text-[9px]"></i>`;
+      const starsSmall =
+        level === 2
+          ? `<i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0"></i><i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0 ml-px"></i>`
+          : `<i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0"></i>`;
+
+      if (duration >= 20) {
+        card.innerHTML = `<div class="flex items-start justify-between min-w-0"><span class="text-[7.5px] font-outfit font-black ${stage.text} opacity-80">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span><span class="text-[7px] font-black px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase scale-85 origin-right shrink-0">${icon}${stage.name.replace(" STAGE", "")}</span></div><div class="text-[9.5px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${stage.text} font-black"><div class="inline-flex mr-0.5">${starsHtml}</div>${name}</div>`;
+      } else {
+        card.innerHTML = `<div class="flex items-center justify-between h-full gap-0.5 min-w-0"><div class="text-[8px] tracking-tight leading-tight ${stage.text} font-black flex items-start gap-0.5 min-w-0 flex-1">${badge}<div class="flex shrink-0">${starsSmall}</div><span class="line-clamp-2 break-all">${name}</span></div><div class="flex flex-col text-[7px] leading-none font-outfit font-bold ${stage.text} opacity-80 shrink-0 text-right"><span>${formatTime(act.sh, act.sm)}</span><span>${formatTime(act.eh, act.em)}</span></div></div>`;
+      }
+      col.appendChild(card);
+    });
+    container.appendChild(col);
+  });
+
+  const nowLine = $("my-current-time-line");
+  if (nowLine) {
+    nowLine.style.top = `${(state.simulationMinutes - state.startHour * 60) * pxPerMinute}px`;
+    nowLine.firstElementChild.style.left = "0px";
+    sizeTimelineGrid(
+      "my-timeline-grid",
+      "my-stage-columns",
+      "my-current-time-line",
+      "my-grid-scroll-container",
+    );
+  }
+}
+
+export function renderMySchedule() {
+  const container = $("my-schedule-list"),
+    emptyState = $("my-empty-state");
+  container.innerHTML = "";
+
+  const myActs = state.currentSchedules
+    .filter(a => state.selectedActMap.has(a.id))
+    .sort((a, b) => a.startMin - b.startMin);
+  const grid = state.myScheduleStyle === "grid";
+  emptyState.classList.toggle("hidden", myActs.length > 0);
+  $("my-schedule-grid-container").classList.toggle("hidden", !grid || !myActs.length);
+  container.classList.toggle("hidden", grid);
+  if (!myActs.length) return;
+  if (grid) return renderMyGrid(myActs);
+
+  myActs.forEach((act, i) => {
+    const stage = state.stages[act.stageId];
+    const level = state.selectedActMap.get(act.id);
+    const artist = state.artists.get(act.groupId);
+    const name = artist.name;
+    const noteHTML = artist.note
+      ? `<div class="mt-0.5 line-clamp-2 text-[9px] leading-tight text-slate-500">${escapeHtml(artist.note)}</div>`
+      : "";
+    const isConflict = !act.isCancelled && myActs.some((other, index) =>
+      index < i && !other.isCancelled && other.endMin > act.startMin);
+    const icon = getStageIcon(stage.category);
+    const starsHtml =
+      level === 2
+        ? `<div class="flex gap-0.5"><i class="fa-solid fa-star"></i><i class="fa-solid fa-star"></i></div>`
+        : `<i class="fa-solid fa-star"></i>`;
+    const btnClass =
+      level === 2
+        ? "bg-amber-100 text-amber-500 border border-amber-300"
+        : "bg-slate-50 text-amber-400 border border-slate-200 hover:bg-slate-100";
+
+    const div = document.createElement("div");
+    div.className =
+      "bg-white rounded-xl p-3 border border-slate-100 shadow-xs flex items-center justify-between gap-3 transition-all hover:shadow-sm";
+    div.innerHTML = `
+    <div class="flex items-center gap-3 flex-1 min-w-0">
+      <div class="text-center shrink-0">
+        <div class="font-outfit font-black text-xs text-slate-900">${formatTime(act.sh, act.sm)}</div>
+        <div class="text-[9px] text-slate-400">〜 ${formatTime(act.eh, act.em)}</div>
+      </div>
+      <div class="h-6 w-1 rounded-full ${stage.accent}"></div>
+      <div class="flex-1 min-w-0">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white uppercase">${icon} ${stage.name.replace(" STAGE", "")}</span>
+          ${act.isCancelled ? '<span class="text-[8px] bg-slate-100 text-slate-600 font-bold px-1.5 py-0.5 rounded">中止</span>' : act.isTimeAdjusted ? '<span class="text-[8px] bg-amber-50 text-amber-700 font-bold px-1.5 py-0.5 rounded">変更</span>' : ""}
+          ${isConflict ? '<span class="text-[8px] bg-rose-50 text-rose-600 font-bold px-1.5 py-0.5 rounded border border-rose-100"><i class="fa-solid fa-triangle-exclamation mr-0.5"></i>重複</span>' : ""}
+        </div>
+        <h4 class="font-bold text-xs text-slate-900 mt-0.5 truncate ${act.isCancelled ? "line-through opacity-60" : ""}">${name}</h4>
+        ${noteHTML}
+      </div>
+    </div>
+    <button data-act-id="${act.id}" class="h-8 min-w-[32px] px-2.5 rounded-full flex items-center justify-center transition-colors text-[10px] ${btnClass}">${starsHtml}</button>
+  `;
+    div.querySelector("[data-act-id]").onclick = () => toggleActSelect(act.id);
+    container.appendChild(div);
+  });
+}

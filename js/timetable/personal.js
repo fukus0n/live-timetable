@@ -1,0 +1,182 @@
+import { pxPerMinute, headerHeight, $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender } from "./ui.js";
+import { state } from "./model.js";
+
+let editingManualEntryId = "";
+let currentPersonalEntryMode = "column";
+
+export function renderManualEntryCard(container, entry, lane, laneCount) {
+  const startMin = timeToMinutes(entry.start) - state.startHour * 60;
+  const endMin = timeToMinutes(entry.end) - state.startHour * 60;
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "absolute left-1 right-1 z-10 flex flex-col overflow-hidden rounded border border-purple-300 bg-purple-50 p-1 text-left text-purple-900 shadow-sm hover:bg-purple-100";
+  card.style.top = `${startMin * pxPerMinute + headerHeight + 2}px`;
+  card.style.height = `${Math.max((endMin - startMin) * pxPerMinute - 4, 18)}px`;
+  card.style.left = `calc(${(100 * lane) / laneCount}% + 2px)`;
+  card.style.right = `calc(${(100 * (laneCount - lane - 1)) / laneCount}% + 2px)`;
+  card.title = `${entry.name} (${entry.start}-${entry.end})${entry.note ? `\n${entry.note}` : ""}\nタップして編集・削除`;
+  card.innerHTML = `<span class="text-[7.5px] font-outfit font-bold text-purple-700">${entry.start}–${entry.end}</span><span class="line-clamp-2 break-words text-[9px] font-black leading-tight">${escapeHtml(entry.name)}</span>${entry.note ? `<span class="line-clamp-2 text-[8px] leading-tight text-purple-700">${escapeHtml(entry.note)}</span>` : ""}`;
+  card.onclick = () => openManualEntryForm(entry.id);
+  container.appendChild(card);
+}
+
+export function openManualEntryForm(entryId = "") {
+  openPersonalEntryForm("column", entryId);
+}
+
+export function openScheduleMemoForm(entryId = "") {
+  openPersonalEntryForm("memo", entryId);
+}
+
+function openPersonalEntryForm(mode, entryId) {
+  currentPersonalEntryMode = mode;
+  const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
+  const entry = entryId ? sourceEntries.find((item) => item.id === entryId) : null;
+  if (entryId && !entry) return;
+
+  editingManualEntryId = entry?.id || "";
+  const label = mode === "memo" ? "予定メモ" : "手入力の予定";
+  $("manual-entry-title").textContent = entry ? `${label}を編集` : `${label}を追加`;
+  const day = state.eventDays.find((item) => item.key === state.currentDay);
+  $("manual-entry-day").textContent = day
+    ? `${day.date.day}日(${day.date.weekday})`
+    : "";
+  $("manual-entry-name").value = entry?.name || "";
+  $("manual-entry-note").value = entry?.note || "";
+  const startInput = $("manual-entry-start");
+  const endInput = $("manual-entry-end");
+  startInput.min = minutesToTime(state.eventStartMinute);
+  startInput.max = minutesToTime(state.eventEndMinute);
+  endInput.min = minutesToTime(state.eventStartMinute);
+  endInput.max = minutesToTime(state.eventEndMinute);
+
+  if (entry) {
+    startInput.value = entry.start;
+    endInput.value = entry.end;
+  } else {
+    const latestStart = Math.max(state.eventStartMinute, state.eventEndMinute - 15);
+    const proposedStart = Math.min(Math.max(state.simulationMinutes, state.eventStartMinute), latestStart);
+    const start = Math.max(state.eventStartMinute, Math.floor(proposedStart / 5) * 5);
+    const end = Math.min(Math.ceil((start + 25) / 5) * 5, state.eventEndMinute);
+    startInput.value = minutesToTime(start);
+    endInput.value = minutesToTime(end);
+  }
+  $("manual-entry-delete").classList.toggle("hidden", !entry);
+  $("manual-entry-modal").classList.remove("hidden");
+  $("manual-entry-name").focus();
+}
+
+export function closeManualEntryForm() {
+  $("manual-entry-modal").classList.add("hidden");
+  editingManualEntryId = "";
+  currentPersonalEntryMode = "column";
+}
+
+export function saveManualEntry(event) {
+  event.preventDefault();
+  const name = $("manual-entry-name").value.trim();
+  const start = $("manual-entry-start").value;
+  const end = $("manual-entry-end").value;
+  const startMinutes = timeToMinutes(start);
+  const endMinutes = timeToMinutes(end);
+  if (
+    !name ||
+    !/^\d{2}:\d{2}$/.test(start) ||
+    !/^\d{2}:\d{2}$/.test(end) ||
+    startMinutes < state.eventStartMinute ||
+    endMinutes > state.eventEndMinute ||
+    startMinutes >= endMinutes
+  ) {
+    showToast("名前と時刻を確認してください。終了は開始より後にしてください。");
+    return;
+  }
+
+  const mode = currentPersonalEntryMode;
+  const wasEditing = Boolean(editingManualEntryId);
+  const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
+  const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
+  const entry = {
+    id: editingManualEntryId || (window.crypto?.randomUUID?.() ?? `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`),
+    dayKey: state.currentDay,
+    name,
+    start,
+    end,
+    note: $("manual-entry-note").value.trim(),
+  };
+  const nextEntries = editingManualEntryId
+    ? sourceEntries.map((item) => item.id === editingManualEntryId ? entry : item)
+    : [...sourceEntries, entry];
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(nextEntries));
+    if (mode === "memo") state.scheduleMemos = nextEntries;
+    else state.manualEntries = nextEntries;
+  } catch {
+    showToast("保存できませんでした。端末の空き容量を確認してください。");
+    return;
+  }
+
+  closeManualEntryForm();
+  requestRender();
+  const label = mode === "memo" ? "予定メモ" : "手入力の予定";
+  showToast(wasEditing ? `${label}を更新しました` : `${label}を追加しました`);
+}
+
+export function deleteManualEntry() {
+  if (!editingManualEntryId || !window.confirm("この予定を削除しますか？")) return;
+  const mode = currentPersonalEntryMode;
+  const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
+  const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
+  const nextEntries = sourceEntries.filter((item) => item.id !== editingManualEntryId);
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(nextEntries));
+    if (mode === "memo") state.scheduleMemos = nextEntries;
+    else state.manualEntries = nextEntries;
+  } catch {
+    showToast("削除できませんでした。もう一度お試しください。");
+    return;
+  }
+  closeManualEntryForm();
+  requestRender();
+  showToast(mode === "memo" ? "予定メモを削除しました" : "手入力の予定を削除しました");
+}
+
+export function renderScheduleMemos() {
+  const container = $("schedule-memo-list");
+  container.replaceChildren();
+  const day = state.eventDays.find((item) => item.key === state.currentDay);
+  $("schedule-memo-day").textContent = day
+    ? `${day.date.day}日(${day.date.weekday})の予定 · このブラウザー内に保存`
+    : "このブラウザー内に保存";
+  const entries = state.scheduleMemos
+    .filter((entry) => entry.dayKey === state.currentDay)
+    .sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+
+  if (!entries.length) {
+    const empty = document.createElement("p");
+    empty.className = "rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500";
+    empty.textContent = "この日付の予定メモはありません。右上の「予定を追加」から登録できます。";
+    container.appendChild(empty);
+    return;
+  }
+
+  entries.forEach((entry) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "w-full rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm transition-colors hover:border-purple-200 hover:bg-purple-50/40";
+    button.onclick = () => openScheduleMemoForm(entry.id);
+    const time = document.createElement("div");
+    time.className = "text-[10px] font-bold text-purple-700";
+    time.textContent = `${entry.start}–${entry.end}`;
+    const name = document.createElement("div");
+    name.className = "mt-1 text-xs font-black text-slate-800";
+    name.textContent = entry.name;
+    button.append(time, name);
+    if (entry.note) {
+      const note = document.createElement("p");
+      note.className = "mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-600";
+      note.textContent = entry.note;
+      button.appendChild(note);
+    }
+    container.appendChild(button);
+  });
+}

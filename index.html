@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <title>マイタイテ</title>
+    <meta name="theme-color" content="#9333ea" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./assets/icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./assets/css/tailwind.css" />
+    <link rel="stylesheet" href="./assets/vendor/fontawesome/css/all.min.css" />
+    <link rel="stylesheet" href="./assets/css/timetable.css" />
+    <script type="module" src="./js/timetable/app.js"></script>
+  </head>
+
+  <body class="flex flex-col text-slate-800 h-[100dvh]">
+    <div id="data-load-error" role="status" aria-live="polite" style="position:fixed;inset:0;z-index:200;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:1.5rem;text-align:center;color:#475569;font-weight:700;">
+      <span>イベントデータを読み込んでいます…</span>
+    </div>
+    <script>
+      setTimeout(() => {
+        const panel = document.getElementById("data-load-error");
+        if (panel.style.display === "none") return;
+        panel.style.display = "flex";
+        if (!window.__morimoriStartupStarted) {
+          panel.setAttribute("role", "alert");
+          panel.innerHTML = "<div><div style='font-size:1.1rem;margin-bottom:.5rem'>アプリのJavaScriptを読み込めません</div><div style='font-size:.9rem;font-weight:400'>ChromeでHTMLファイルを直接開いている場合は、VS CodeのLive Serverなどローカルサーバー経由で開いてください。すでにサーバー経由の場合は、Ctrl+Shift+Rで再読み込みしてください。</div></div>";
+        }
+      }, 8000);
+      setTimeout(() => {
+        const panel = document.getElementById("data-load-error");
+        if (panel.style.display === "none" || panel.getAttribute("role") === "alert" || !window.__morimoriStartupStarted)
+          return;
+        panel.setAttribute("role", "alert");
+        panel.innerHTML = "<div><div style='font-size:1.1rem;margin-bottom:.5rem'>初期化に時間がかかっています</div><div style='font-size:.9rem;font-weight:400'>ローカルサーバー経由で開いているか、data/event-catalog.jsonとイベントJSONを読み込めるか確認してください。再読み込みしても続く場合は、ブラウザの開発者ツール Console に表示されるエラーを確認してください。</div></div>";
+      }, 20000);
+    </script>
+    <!-- ヘッダー -->
+    <header
+      class="bg-gradient-to-r from-pink-500 via-purple-500 to-orange-400 text-white shadow-sm px-3 py-1.5 flex-none z-30"
+    >
+      <div class="max-w-7xl mx-auto flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span
+            id="event-name-display"
+            class="max-w-[140px] truncate text-[10px] font-black"
+            aria-label="表示中のイベント"
+          ></span>
+          <!-- 日付切り替えスイッチ -->
+          <div
+            id="day-switcher"
+            class="flex bg-white/20 rounded-md p-0.5 ml-1"
+          ></div>
+        </div>
+        <div
+          class="flex items-center gap-1.5"
+        >
+          <div
+            id="check-counter"
+            class="bg-white/20 px-2 py-0.5 rounded-full text-[10px] font-bold"
+          >選択中: 0枠</div>
+          <a href="./events.html" class="rounded-md bg-white/20 px-2 py-1 text-[9px] font-bold">イベント一覧</a>
+        </div>
+      </div>
+      <div
+        id="offline-prep-status"
+        class="mx-auto mt-1 flex max-w-7xl items-center justify-end gap-1.5 text-[9px] text-white/90"
+        role="status"
+        aria-live="polite"
+      >
+        <span id="offline-prep-icon" aria-hidden="true">…</span>
+        <span id="offline-prep-text">オフライン保存状態を確認しています</span>
+        <button
+          id="offline-prep-retry"
+          type="button"
+          class="hidden rounded bg-white/20 px-1.5 py-0.5 font-bold hover:bg-white/30"
+          data-action="retryOfflinePreparation"
+        >
+          再試行
+        </button>
+      </div>
+      <div
+        id="offline-event-cache-status"
+        class="mx-auto mt-0.5 flex max-w-7xl flex-wrap items-center justify-end gap-1.5 text-right text-[9px] text-white/80"
+        role="status"
+        aria-live="polite"
+      >
+        <span id="offline-event-cache-text">このイベントのデータ保存状態を確認しています</span>
+        <button
+          id="check-event-updates"
+          type="button"
+          class="rounded bg-white/20 px-1.5 py-0.5 font-bold hover:bg-white/30"
+          data-action="checkEventUpdates"
+          title="通信できる場所でイベントJSONの最新版を確認します"
+        >最新版を確認</button>
+        <button
+          id="reload-updated-event"
+          type="button"
+          class="hidden rounded bg-white/30 px-1.5 py-0.5 font-bold hover:bg-white/40"
+          data-action="reloadUpdatedEventData"
+        >再読み込み</button>
+      </div>
+      <p
+        id="event-update-result"
+        class="mx-auto mt-0.5 hidden max-w-7xl text-right text-[9px] text-white/90"
+        role="status"
+        aria-live="polite"
+      ></p>
+    </header>
+
+    <!-- タブ -->
+    <nav class="bg-white border-b border-slate-200 flex-none z-20 shadow-sm">
+      <div class="max-w-7xl mx-auto flex">
+        <button
+          id="tab-schedule"
+          data-action="switchTab" data-value="schedule"
+          class="flex-1 py-2 text-center font-black text-xs border-b-2 border-purple-600 text-purple-600 transition-all"
+        >
+          <i class="fa-solid fa-border-all mr-1"></i>タイムテーブル
+        </button>
+        <button
+          id="tab-list"
+          data-action="switchTab" data-value="list"
+          class="flex-1 py-2 text-center font-black text-xs border-b-2 border-transparent text-slate-500 transition-all"
+        >
+          <i class="fa-solid fa-users mr-1"></i>出演者
+        </button>
+        <button
+          id="tab-memos"
+          data-action="switchTab" data-value="memos"
+          class="flex-1 py-2 text-center font-black text-xs border-b-2 border-transparent text-slate-500 transition-all"
+        >
+          <i class="fa-regular fa-note-sticky mr-1"></i>予定メモ
+        </button>
+      </div>
+    </nav>
+    <div id="schedule-mode-switcher" class="flex justify-center bg-slate-50 border-b border-slate-200 px-3 py-1.5">
+      <div class="inline-flex bg-slate-200/70 p-0.5 rounded-lg">
+        <button id="schedule-mode-all" data-action="switchScheduleMode" data-value="all" class="px-3 py-1 rounded-md text-[10px] font-bold bg-white text-purple-600 shadow-sm transition-all">全体</button>
+        <button id="schedule-mode-my" data-action="switchScheduleMode" data-value="my" class="px-3 py-1 rounded-md text-[10px] font-bold text-slate-500 hover:text-purple-600 transition-all">マイタイテ</button>
+      </div>
+      <button id="schedule-adjust-toggle" type="button" data-action="toggleScheduleAdjustMode" aria-pressed="false"
+        class="ml-2 rounded border border-slate-200 bg-white px-3 text-[10px] font-bold text-slate-600">調整</button>
+    </div>
+
+    <main class="flex-1 min-h-0 relative flex flex-col p-2 gap-2">
+      <!-- ▼ A. 全体タイムテーブル ▼ -->
+      <div id="view-all" class="flex-1 min-h-0 flex flex-col gap-2">
+        <div
+          class="bg-white rounded-xl shadow-sm border border-slate-100 flex-none overflow-hidden"
+        >
+          <div
+            class="px-2.5 py-1.5 flex items-center justify-between text-[11px] gap-2"
+          >
+            <button
+              data-action="toggleFilterAccordion"
+              class="flex items-center gap-1 font-bold text-slate-600 hover:text-purple-600 shrink-0 select-none active:scale-95 transition-transform"
+            >
+              <i class="fa-solid fa-filter text-purple-500"></i
+              ><span
+                >エリア
+                <span
+                  id="filter-summary-count"
+                  class="text-purple-600 font-black text-[10px]"
+                  >(6)</span
+                ></span
+              ><i
+                id="filter-chevron"
+                class="fa-solid fa-chevron-down text-[8px] text-slate-400 transition-transform duration-200"
+              ></i>
+            </button>
+            <div class="h-4 w-px bg-slate-200 shrink-0"></div>
+            <div class="flex items-center gap-2 flex-1 justify-end min-w-0">
+              <button
+                id="realtime-btn"
+                data-action="toggleRealtimeMode"
+                class="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 font-bold flex items-center gap-1 transition-all shrink-0 active:scale-95 text-[10px]"
+              >
+                <i
+                  class="fa-regular fa-clock text-slate-400 text-[10px]"
+                  id="realtime-icon"
+                ></i
+                ><span id="realtime-btn-text">現在時刻</span>
+              </button>
+              <input
+                type="range"
+                id="time-slider"
+                min="570"
+                max="1320"
+                value="720"
+                class="flex-1 min-w-[50px] max-w-[130px] h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-purple-600 transition-opacity"
+              />
+              <span
+                id="simulation-time-display"
+                class="font-outfit font-black text-purple-600 bg-purple-50 px-1.5 py-0.5 rounded shrink-0 min-w-[34px] text-center text-[10px]"
+                >12:00</span
+              >
+            </div>
+          </div>
+          <!-- 展開フィルター -->
+          <div
+            id="filter-content"
+            class="filter-transition max-h-0 overflow-hidden bg-slate-50/50"
+          >
+            <div
+              class="p-2.5 pt-1 border-t border-slate-100 flex flex-col gap-2 max-h-64 overflow-y-auto custom-scrollbar"
+              id="filter-categories-container"
+            ></div>
+          </div>
+        </div>
+
+        <!-- タイムライン表 (w-max min-w-full により赤線が右端まで完全に貫通) -->
+        <div
+          class="flex-1 min-h-0 relative bg-white rounded-xl shadow-sm border border-slate-100 overflow-hidden"
+        >
+          <div
+            class="w-full h-full overflow-x-auto overflow-y-auto custom-scrollbar scroll-smooth"
+            id="timeline-scroll-container"
+          >
+            <div
+              class="flex w-max min-w-full relative"
+              id="timeline-grid"
+
+            >
+              <div
+                class="w-10 flex-none border-r border-slate-200 sticky left-0 text-center select-none z-timeline-axis"
+                id="time-axis"
+              ></div>
+              <div class="timeline-axis-title">TIME</div>
+              <div
+                class="flex flex-1 relative w-max min-w-full"
+                id="stage-columns"
+              ></div>
+              <div
+                id="current-time-line"
+                class="absolute left-0 right-0 border-t border-rose-500 pointer-events-none flex items-center transition-all duration-300 z-timeline-now"
+                style="top: 300px"
+              >
+                <span
+                  class="bg-rose-500 text-white font-bold font-outfit text-[8px] py-0.5 rounded-r shadow sticky left-0 w-10 text-center shrink-0"
+                  >NOW</span
+                >
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ▼ B. 出演者リスト ▼ -->
+      <div id="view-list" class="hidden flex-1 min-h-0 flex flex-col gap-2">
+        <div
+          class="bg-white p-2 rounded-xl shadow-sm border border-slate-100 flex-none flex items-center gap-2"
+        >
+          <div class="relative flex-1">
+            <i
+              class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-slate-400 text-xs"
+            ></i>
+            <input
+              type="text"
+              id="artist-search"
+              placeholder="出演者名・ヨミガナ・備考で検索"
+              class="w-full bg-slate-50 pl-8 pr-8 py-1.5 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-purple-500"
+            />
+            <button
+              id="search-clear-btn"
+              data-action="clearArtistSearch"
+              class="hidden absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+            >
+              <i class="fa-solid fa-circle-xmark text-sm"></i>
+            </button>
+          </div>
+        </div>
+        <div
+          id="artist-directory"
+          class="flex-1 overflow-y-auto custom-scrollbar bg-white rounded-xl border border-slate-100 px-3 pt-0 pb-12 space-y-2"
+        ></div>
+      </div>
+
+      <!-- ▼ D. 予定メモ ▼ -->
+      <div id="view-memos" class="hidden flex-1 min-h-0 flex flex-col gap-2">
+        <section class="flex-none rounded-xl border border-slate-100 bg-white p-3 shadow-sm">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm font-black text-slate-800">予定メモ</h2>
+              <p id="schedule-memo-day" class="mt-0.5 text-[10px] text-slate-500">日付を選んで予定を記録します。このブラウザー内に保存。</p>
+            </div>
+            <button type="button" data-action="openScheduleMemoForm" class="shrink-0 rounded-lg bg-purple-600 px-3 py-2 text-[10px] font-bold text-white hover:bg-purple-700">＋予定を追加</button>
+          </div>
+        </section>
+        <div id="schedule-memo-list" class="flex-1 space-y-2 overflow-y-auto rounded-xl" aria-live="polite"></div>
+      </div>
+
+      <!-- ▼ C. マイタイテ ▼ -->
+      <div id="view-my" class="hidden flex-1 min-h-0 flex flex-col gap-2">
+        <div
+          class="flex-none flex items-center justify-between bg-white px-3 py-1.5 rounded-xl border border-slate-100 shadow-sm text-xs"
+        >
+          <div
+            class="flex items-center gap-1 text-slate-500 font-bold select-none"
+          >
+            <i class="fa-solid fa-star text-amber-500"></i
+            ><span>マイタイムテーブル</span>
+          </div>
+          <div
+            class="bg-slate-100 p-0.5 rounded-lg flex text-[10px] font-bold select-none"
+          >
+            <button
+              id="my-style-list-btn"
+              data-action="changeMyStyleView" data-value="list"
+              class="px-2.5 py-1 rounded-md bg-white text-purple-600 shadow-xs transition-all"
+            >
+              リスト
+            </button>
+            <button
+              id="my-style-grid-btn"
+              data-action="changeMyStyleView" data-value="grid"
+              class="px-2.5 py-1 rounded-md text-slate-500 hover:text-purple-600 transition-all"
+            >
+              タイテ(表)
+            </button>
+          </div>
+        </div>
+        <div
+          id="my-empty-state"
+          class="flex-1 flex flex-col items-center justify-center text-slate-400 py-10"
+        >
+          <i class="fa-solid fa-calendar-plus text-5xl mb-2 text-slate-200"></i>
+          <p class="text-xs font-bold">まだ選択された出番がありません</p>
+        </div>
+        <div
+          id="my-schedule-list"
+          class="flex-1 overflow-y-auto custom-scrollbar space-y-2 pb-12"
+        ></div>
+
+        <div
+          id="my-schedule-grid-container"
+          class="hidden flex-1 min-h-0 relative bg-white rounded-xl border border-slate-100 overflow-hidden"
+        >
+          <div
+            class="w-full h-full overflow-x-auto overflow-y-auto custom-scrollbar scroll-smooth"
+            id="my-grid-scroll-container"
+          >
+            <div
+              class="flex w-max min-w-full relative"
+              id="my-timeline-grid"
+
+            >
+              <div
+                class="w-10 flex-none border-r border-slate-200 sticky left-0 text-center select-none z-timeline-axis"
+                id="my-time-axis"
+              ></div>
+              <div
+                class="flex flex-1 relative w-max min-w-full"
+                id="my-stage-columns"
+              ></div>
+              <div
+                id="my-current-time-line"
+                class="absolute left-0 right-0 border-t border-rose-500 pointer-events-none flex items-center transition-all duration-300 z-timeline-now"
+                style="top: 300px"
+              >
+                <span
+                  class="bg-rose-500 text-white font-bold font-outfit text-[8px] py-0.5 rounded-r shadow sticky left-0 w-10 text-center shrink-0"
+                  >NOW</span
+                >
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- モーダル & トースト -->
+    <div
+      id="artist-detail-modal"
+      class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[100] flex items-center justify-center p-4 transition-all duration-200"
+      data-action="closeArtistDetailModal"
+    >
+      <div
+        class="bg-white w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden transform scale-95 transition-all duration-200 flex flex-col max-h-[80vh]"
+        data-dialog-body
+      >
+        <div
+          class="bg-gradient-to-r from-purple-600 to-indigo-600 text-white p-3 flex items-center justify-between shrink-0"
+        >
+          <div>
+            <span
+              class="text-[8px] font-bold bg-white/20 px-1.5 py-0.5 rounded uppercase tracking-wider font-outfit"
+              >Artist Schedule</span
+            >
+            <h2
+              id="modal-artist-name"
+              class="text-xs font-black mt-0.5 truncate"
+            >
+              アーティスト名
+            </h2>
+          </div>
+          <button
+            data-action="closeArtistDetailModal"
+            class="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-white hover:bg-white/20 active:scale-90 transition-all"
+          >
+            <i class="fa-solid fa-xmark text-xs"></i>
+          </button>
+        </div>
+        <div
+          class="p-3 overflow-y-auto custom-scrollbar flex-1 space-y-2"
+          id="modal-schedule-list"
+        ></div>
+        <div
+          class="bg-slate-50 p-2.5 border-t border-slate-100 flex items-center justify-between text-[9px] text-slate-400 shrink-0 select-none"
+        >
+          <span>タップで 未選択→★→★★ が切り替わります</span
+          ><button
+            data-action="closeArtistDetailModal"
+            class="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-3 py-1.5 rounded-lg active:scale-95 transition-all"
+          >
+            閉じる
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="act-adjustment-modal"
+      class="hidden fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+      data-action="closeActAdjustment"
+    >
+      <form class="w-full max-w-sm rounded-2xl bg-white p-4 shadow-2xl" data-dialog-body>
+        <h2 id="act-adjustment-title" class="text-sm font-black">出演枠を調整</h2>
+        <p id="original-slot" class="mt-1 text-xs text-slate-600"></p>
+        <div class="my-4 grid grid-cols-2 gap-3">
+          <label class="text-[10px] font-bold text-slate-600">開始時刻<input id="act-adjustment-start" type="time" required step="60" min="00:00" max="23:59" class="mt-1 w-full rounded-lg border border-slate-200 px-2 py-2 text-xs" /></label>
+          <label class="text-[10px] font-bold text-slate-600">終了時刻<input id="act-adjustment-end" type="time" required step="60" min="00:00" max="23:59" class="mt-1 w-full rounded-lg border border-slate-200 px-2 py-2 text-xs" /></label>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <button id="act-adjustment-cancel" type="button" data-action="toggleActCancellation" class="rounded-lg border border-rose-200 px-3 py-2 text-[10px] font-bold text-rose-600 hover:bg-rose-50">この出演枠を中止</button>
+          <button type="button" data-action="clearActAdjustment" class="rounded-lg px-2 py-2 text-[10px] font-bold text-slate-500 hover:bg-slate-100">変更を解除</button>
+        </div>
+        <div class="mt-4 flex justify-end gap-2 border-t border-slate-100 pt-3">
+          <button type="button" data-action="closeActAdjustment" class="rounded-lg border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600">閉じる</button>
+          <button type="submit" class="rounded-lg bg-purple-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-purple-700">時刻を保存</button>
+        </div>
+      </form>
+    </div>
+
+    <div
+      id="stage-adjustment-modal"
+      class="hidden fixed inset-0 z-[121] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+      data-action="closeStageAdjustment"
+    >
+      <div class="w-full max-w-sm rounded-2xl bg-white p-4 shadow-2xl" data-dialog-body>
+        <h2 id="stage-adjustment-title" class="text-sm font-black">ステージを調整</h2>
+        <p class="my-2 text-xs text-slate-600">時刻を動かす範囲を選択してください。分数を押すたびに保存します。</p>
+        <label class="block text-xs">最初の枠<select id="shift-from" class="w-full rounded border p-2"></select></label>
+        <label class="block text-xs">最後の枠<select id="shift-to" class="w-full rounded border p-2"></select></label>
+        <p id="stage-adjustment-summary" class="my-3 rounded-lg bg-slate-50 p-2 text-center text-xs font-bold text-slate-700"></p>
+        <div class="grid grid-cols-3 gap-2">
+          <button type="button" data-action="shiftStageSchedule" data-value="-15" class="rounded-lg border border-slate-200 px-2 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">−15分</button>
+          <button type="button" data-action="shiftStageSchedule" data-value="-10" class="rounded-lg border border-slate-200 px-2 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">−10分</button>
+          <button type="button" data-action="shiftStageSchedule" data-value="-5" class="rounded-lg border border-slate-200 px-2 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">−5分</button>
+          <button type="button" data-action="shiftStageSchedule" data-value="5" class="rounded-lg border border-purple-200 bg-purple-50 px-2 py-2 text-xs font-bold text-purple-700 hover:bg-purple-100">＋5分</button>
+          <button type="button" data-action="shiftStageSchedule" data-value="10" class="rounded-lg border border-purple-200 bg-purple-50 px-2 py-2 text-xs font-bold text-purple-700 hover:bg-purple-100">＋10分</button>
+          <button type="button" data-action="shiftStageSchedule" data-value="15" class="rounded-lg border border-purple-200 bg-purple-50 px-2 py-2 text-xs font-bold text-purple-700 hover:bg-purple-100">＋15分</button>
+        </div>
+        <p class="mt-3 text-xs text-slate-600">以下は選択範囲にかかわらず、この日のステージ全体に適用します。</p>
+        <button id="stage-adjustment-cancel" type="button" data-action="toggleStageCancellation" class="mt-3 w-full rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50">このステージを中止</button>
+        <button type="button" data-action="clearStageAdjustments" class="mt-2 w-full rounded-lg px-3 py-2 text-[10px] font-bold text-slate-500 hover:bg-slate-100">このステージの調整をすべて解除</button>
+        <button type="button" data-action="closeStageAdjustment" class="mt-3 w-full rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200">閉じる</button>
+      </div>
+    </div>
+
+    <div
+      id="manual-entry-modal"
+      class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[110] flex items-center justify-center p-4"
+      data-action="closeManualEntryForm"
+    >
+      <form
+        id="manual-entry-form"
+        class="w-full max-w-sm rounded-2xl bg-white p-4 shadow-2xl"
+        data-dialog-body
+      >
+        <div class="mb-3 flex items-start justify-between gap-3">
+          <div>
+            <h2 id="manual-entry-title" class="text-sm font-black">手入力の予定を追加</h2>
+            <p id="manual-entry-day" class="mt-0.5 text-[10px] text-slate-500"></p>
+            <p class="mt-0.5 text-[9px] text-slate-400">このブラウザー内に保存されます</p>
+          </div>
+          <button type="button" data-action="closeManualEntryForm" class="rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-100" aria-label="閉じる">✕</button>
+        </div>
+        <label class="mb-2 block text-[10px] font-bold text-slate-600" for="manual-entry-name">出演名・予定名</label>
+        <input id="manual-entry-name" type="text" maxlength="80" required class="mb-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-purple-400 focus:outline-none" placeholder="例: 気になるグループ" />
+        <div class="mb-3 grid grid-cols-2 gap-3">
+          <label class="text-[10px] font-bold text-slate-600">開始時刻<input id="manual-entry-start" type="time" required step="300" class="mt-1 w-full rounded-lg border border-slate-200 px-2 py-2 text-xs" /></label>
+          <label class="text-[10px] font-bold text-slate-600">終了時刻<input id="manual-entry-end" type="time" required step="300" class="mt-1 w-full rounded-lg border border-slate-200 px-2 py-2 text-xs" /></label>
+        </div>
+        <label class="mb-4 block text-[10px] font-bold text-slate-600" for="manual-entry-note">メモ（任意）</label>
+        <textarea id="manual-entry-note" rows="2" maxlength="160" class="mb-4 w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-purple-400 focus:outline-none" placeholder="出演権争奪戦優勝 など"></textarea>
+        <div class="flex items-center justify-between gap-2">
+          <button id="manual-entry-delete" type="button" data-action="deleteManualEntry" class="hidden rounded-lg border border-rose-200 px-3 py-2 text-[11px] font-bold text-rose-600 hover:bg-rose-50">削除</button>
+          <div class="ml-auto flex gap-2">
+            <button type="button" data-action="closeManualEntryForm" class="rounded-lg border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600">キャンセル</button>
+            <button type="submit" class="rounded-lg bg-purple-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-purple-700">保存</button>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <div
+      id="custom-alert"
+      class="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-80 bg-slate-900/95 text-white p-2.5 rounded-lg shadow-xl z-[100] transform translate-y-24 opacity-0 transition-all duration-300 pointer-events-none flex items-center justify-between gap-3"
+    >
+      <div class="flex items-center gap-2">
+        <i class="fa-solid fa-circle-info text-purple-400 text-sm"></i
+        ><span class="text-[11px]" id="alert-text">保存されました</span>
+      </div>
+      <button
+        data-action="dismissAlert"
+        class="pointer-events-auto text-slate-400 hover:text-white text-[10px] font-bold"
+      >
+        閉じる
+      </button>
+    </div>
+
+  </body>
+</html>
