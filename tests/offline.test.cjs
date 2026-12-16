@@ -488,6 +488,59 @@ async function activeCache(page) {
   return page.evaluate(async () => (await caches.match(new URL("./active-data", location.href))).text());
 }
 
+test("格納キーと本文キーが違う取込を一覧とタイテから除外し、保存原文を保つ", async t => {
+  const builtin = rangeEvent("first", null);
+  const { page, base } = await rangePage(t, rangeCatalog(builtin, rangeEvent("second", null)));
+  const right = rangeEvent("b", null);
+  right.event.name = "right";
+  const wrong = rangeEvent("b", null);
+  wrong.event.name = "wrong";
+  const saved = [
+    ["morimori.custom-event.a", JSON.stringify(wrong, null, 2)],
+    ["morimori.custom-event.b", JSON.stringify(right, null, 2)],
+    ["gg_fes_acts_b", '{ "day1:main-stage:artist-a:10:00": 2 }'],
+  ];
+  await page.evaluate(entries => entries.forEach(([key, value]) => localStorage.setItem(key, value)), saved);
+  const checkStorage = async () => assert.deepEqual(
+    await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), saved.map(([key]) => key)),
+    saved.map(([, value]) => value),
+  );
+
+  await page.reload();
+  const cards = page.locator("#imported-events article");
+  assert.deepEqual(await cards.locator("a").evaluateAll(links => links.map(link => link.getAttribute("href"))),
+    ["./index.html?event=b&source=imported"]);
+  const rightCard = cards.filter({ hasText: "right" });
+  assert.equal(await rightCard.getByRole("button", { name: "削除", exact: true }).count(), 1);
+  const pendingDownload = page.waitForEvent("download");
+  await rightCard.getByRole("button", { name: "JSONを書き出す" }).click();
+  const download = await pendingDownload;
+  assert.equal(download.suggestedFilename(), "b.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(await download.path())), right);
+
+  await rightCard.getByRole("link", { name: "タイテを開く" }).click();
+  await checkTimetable(page, right);
+  await page.reload();
+  await checkTimetable(page, right);
+  const stars = page.locator("#stage-columns .fa-star");
+  assert.equal(await stars.count(), 2);
+
+  await page.goto(base + "index.html?event=a");
+  await checkTimetable(page, builtin);
+  assert.equal(await stars.count(), 0);
+  await checkStorage();
+
+  await page.goto(base + "events.html");
+  const pendingDialog = page.waitForEvent("dialog");
+  const upload = importEvent(page, rangeEvent("a", null));
+  const dialog = await pendingDialog;
+  assert.equal(dialog.type(), "confirm");
+  assert.match(dialog.message(), /「a」.*置き換え/);
+  await dialog.dismiss();
+  await upload;
+  await checkStorage();
+});
+
 for (const offline of [true, false]) {
   const failure = offline ? "オフラインでカタログだけが未保存" : "カタログが503・不正JSON・検証エラー";
   test(`${failure}でも取込カードから開け、再読込でも★を復元する`, async t => {
