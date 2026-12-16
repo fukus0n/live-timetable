@@ -6,12 +6,12 @@
 
 複数工程を続けて進める場合は[統括チャットの開始・再開手順](review-coordinator.md)を使います。統括が担当ごとの完了報告と成果物を確認し、この表と統括メモを更新します。
 
-- 次の作業　調査02は⑤まで完了。[T-001](reviews/app-model/tickets/T-001.md) の修正コミットを `main` に反映する
+- 次の作業　調査02は⑤と `main` への反映まで完了。次は03 `local-storage` の①
 - 承認範囲　調査02から作業を再開。02は既存仕様で確認できた不具合の局所修正と回帰テストまで進め、仕様変更・保存互換性に関わる判断は実装前に確認する。01は[合意した方針](reviews/data-validation/03-ticket-list.md#合意した方針)で完了
 - 未回答事項　調査03以降の実行範囲と期間。既存の★・調整データの帰属や保持・削除範囲は関連調査で判断する
 - 直近の検証　02⑤で基準版の回帰テスト2件の失敗を再現し、修正後の全17件が合格。カタログ障害時の取込起動、版26→27の切替失敗時の旧版維持と復旧も独立に確認。[⑤レビュー](reviews/app-model/04-final-review.md)
-- `develop` と `main` の修正コミット　調査01は両ブランチ共通で [T-002](reviews/data-validation/tickets/T-002.md) が `041b598`、[T-001](reviews/data-validation/tickets/T-001.md) が `762d92d`。指示書と記録は `develop` で管理する
-- 作業中の担当　統括が `develop` の `8bffdb3` を `main` に反映する
+- `develop` と `main` の修正コミット　調査01は両ブランチ共通で [T-002](reviews/data-validation/tickets/T-002.md) が `041b598`、[T-001](reviews/data-validation/tickets/T-001.md) が `762d92d`。調査02の [T-001](reviews/app-model/tickets/T-001.md) は `develop` が `8bffdb3`、`main` が `d527aa1`
+- 次の担当　03①は `tt-investigator`（GPT-6.2 Sol / High）。調査03以降の範囲を確認後に開始する
 
 ## 1工程ずつ実行する場合
 
