@@ -175,8 +175,16 @@ document.getElementById("json-file-input").addEventListener("change", async (eve
       showMessage("このkeyは収録済みイベントと重複しています。event.keyを別の値に変更してください。", true);
       return;
     }
+
+    let alreadyImported;
+    try {
+      alreadyImported = EventLibrary.hasStoredImportedEvent(data.event.key);
+    } catch {
+      showMessage("既存の取込データの有無を確認できませんでした。保存を中止しました。", true);
+      return;
+    }
     if (
-      EventLibrary.getImportedEvent(data.event.key) &&
+      alreadyImported &&
       !window.confirm(`「${data.event.key}」はすでにあります。新しいデータで置き換えますか？`)
     ) return;
 
