@@ -26,6 +26,23 @@ export const state = {
 let originalSlots = [];
 let baseStartHour, baseEndHour;
 let savedAdjustmentState;
+const unreadableSettings = new Set();
+
+function readSetting(storageKey) {
+  try {
+    return localStorage.getItem(storageKey);
+  } catch (error) {
+    // 取得できなかったキーは、再読み込みまで空の初期値で上書きしない。
+    unreadableSettings.add(storageKey);
+    throw error;
+  }
+}
+
+export function canSaveSetting(storageKey) {
+  if (!unreadableSettings.has(storageKey)) return true;
+  showToast("保存済みのデータを読み込めなかったため、変更を保存できません。再読み込みしてからお試しください。");
+  return false;
+}
 
 export function stageAdjustmentKey(dayKey, stageId) {
   return `${dayKey}:${state.stages[stageId].key}`;
@@ -36,6 +53,10 @@ export function getStageAdjustment(dayKey, stageId) {
   };
 }
 export function saveScheduleAdjustments() {
+  if (!canSaveSetting(state.scheduleAdjustmentStorageKey)) {
+    state.scheduleAdjustments = JSON.parse(savedAdjustmentState);
+    return false;
+  }
   // 配列の文字列キーはJSONに残らない。調整は両方の辞書をまとめて保存する。
   const { acts, stages } = state.scheduleAdjustments;
   if (Array.isArray(acts) || Array.isArray(stages)) {
@@ -110,7 +131,7 @@ function makeSlots(schedule, stageIds) {
 
 function restoreSelections() {
   try {
-    const saved = JSON.parse(localStorage.getItem(state.selectionStorageKey) || "{}");
+    const saved = JSON.parse(readSetting(state.selectionStorageKey) || "{}");
     for (const { id, legacyId } of originalSlots) {
       const level = saved?.[id] ?? saved?.[legacyId];
       if (level === 1 || level === 2) state.selectedActMap.set(id, level);
@@ -160,7 +181,7 @@ async function loadSelectedEvent() {
 
 function restoreAdjustments() {
   try {
-    const savedAdjustments = JSON.parse(localStorage.getItem(state.scheduleAdjustmentStorageKey) || "{}");
+    const savedAdjustments = JSON.parse(readSetting(state.scheduleAdjustmentStorageKey) || "{}");
     state.scheduleAdjustments = {
       acts: savedAdjustments?.acts && typeof savedAdjustments.acts === "object" ? savedAdjustments.acts : {},
       stages: savedAdjustments?.stages && typeof savedAdjustments.stages === "object" ? savedAdjustments.stages : {},
@@ -175,7 +196,7 @@ function restorePersonalEntries() {
   const validDayKeys = new Set(state.eventDays.map((day) => day.key));
   const loadLocalEntries = (storageKey) => {
     try {
-      const savedEntries = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      const savedEntries = JSON.parse(readSetting(storageKey) || "[]");
       return Array.isArray(savedEntries)
         ? savedEntries.filter((entry) =>
             typeof entry?.id === "string" &&
