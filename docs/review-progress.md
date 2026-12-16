@@ -6,12 +6,12 @@
 
 複数工程を続けて進める場合は[統括チャットの開始・再開手順](review-coordinator.md)を使います。統括が担当ごとの完了報告と成果物を確認し、この表と統括メモを更新します。
 
-- 次の作業　調査01は⑤まで完了。次回は範囲の確認後に02 `app-model` ①から再開する
-- 承認範囲　2026-12-16、調査01の完了まで。T-001の既取込分は保存値を保って表示時だけ既定範囲を適用する。F-003の原文検証の追加は見送り。[合意した方針](reviews/data-validation/03-ticket-list.md#合意した方針)
-- 未回答事項　調査02以降の実行範囲と期間。提案は調査14の終了まで、既存仕様で確認できた不具合の局所修正と回帰テストを実施すること
-- 直近の検証　⑤再レビューで全13件合格。版25の実ファイルを一時配信した検証でも、不正データの拒否、旧版のオフライン起動、配信修正後の版26への移行と既取込データの互換性を確認。公開先のHTTP設定、他ブラウザー・実機は未検証。[⑤再レビュー](reviews/data-validation/04-final-review.md)
+- 次の作業　調査02は⑤まで完了。[T-001](reviews/app-model/tickets/T-001.md) の修正コミットを `main` に反映する
+- 承認範囲　調査02から作業を再開。02は既存仕様で確認できた不具合の局所修正と回帰テストまで進め、仕様変更・保存互換性に関わる判断は実装前に確認する。01は[合意した方針](reviews/data-validation/03-ticket-list.md#合意した方針)で完了
+- 未回答事項　調査03以降の実行範囲と期間。既存の★・調整データの帰属や保持・削除範囲は関連調査で判断する
+- 直近の検証　02⑤で基準版の回帰テスト2件の失敗を再現し、修正後の全17件が合格。カタログ障害時の取込起動、版26→27の切替失敗時の旧版維持と復旧も独立に確認。[⑤レビュー](reviews/app-model/04-final-review.md)
 - `develop` と `main` の修正コミット　調査01は両ブランチ共通で [T-002](reviews/data-validation/tickets/T-002.md) が `041b598`、[T-001](reviews/data-validation/tickets/T-001.md) が `762d92d`。指示書と記録は `develop` で管理する
-- 次の担当　02①は `tt-investigator`（GPT-6.2 Sol / High）。調査を始める範囲の確認待ち
+- 作業中の担当　統括が `develop` の `8bffdb3` を `main` に反映する
 
 ## 1工程ずつ実行する場合
 
@@ -22,18 +22,18 @@
 | 順 | 調査名 | 調査ID | 対象番号 | ①調査 | ②分析 | ③分割 | ④修正 | ⑤レビュー | 再開・記録 |
 |---|---|---|---|---|---|---|---|---|---|
 | 01 | JSONデータ形式・バリデーション | `data-validation` | B-02 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/data-validation/01-investigation.md)、`tt-analyst` [②分析](reviews/data-validation/02-findings.md)、`tt-planner` [③チケット一覧](reviews/data-validation/03-ticket-list.md)、`tt-light-fix` [T-002](reviews/data-validation/tickets/T-002.md)、`tt-senior-developer` [T-001](reviews/data-validation/tickets/T-001.md)、`tt-reviewer` [⑤再レビュー](reviews/data-validation/04-final-review.md)。2件合格 |
-| 02 | 起動・イベント読み込み・内部データ構築 | `app-model` | B-01、B-03 | 未 | 未 | 未 | 未 | 未 | — |
-| 03 | ブラウザー内データ保存・復元・互換性 | `local-storage` | I-01 | 未 | 未 | 未 | 未 | 未 | — |
-| 04 | イベント一覧・取込・管理・書き出し | `event-library` | A-01、A-02、A-03、A-04 | 未 | 未 | 未 | 未 | 未 | — |
+| 02 | 起動・イベント読み込み・内部データ構築 | `app-model` | B-01、B-03 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/app-model/01-investigation.md)、`tt-analyst` [②分析](reviews/app-model/02-findings.md)、`tt-planner` [③チケット一覧](reviews/app-model/03-ticket-list.md)、`tt-senior-developer` [T-001](reviews/app-model/tickets/T-001.md)、`tt-reviewer` [⑤レビュー](reviews/app-model/04-final-review.md)。T-001合格、F-002〜005は関連調査へ引き継ぎ |
+| 03 | ブラウザー内データ保存・復元・互換性 | `local-storage` | I-01 | 未 | 未 | 未 | 未 | 未 | [02からの引き継ぎ](reviews/app-model/03-ticket-list.md#指摘への対応)。同キー時の保存値の帰属、旧★と調整の保持・削除範囲 |
+| 04 | イベント一覧・取込・管理・書き出し | `event-library` | A-01、A-02、A-03、A-04 | 未 | 未 | 未 | 未 | 未 | [app-model/F-002](reviews/app-model/03-ticket-list.md#指摘への対応)。収録と取込のキーが衝突した場合のカード・削除・書き出し |
 | 05 | 画面遷移・日付切替・エリア絞り込み | `navigation-filter` | C-01、C-03 | 未 | 未 | 未 | 未 | 未 | — |
 | 06 | 全体タイムテーブル描画 | `timeline-grid` | C-02 | 未 | 未 | 未 | 未 | 未 | — |
 | 07 | 現在時刻・時刻シミュレーション | `timeline-clock` | C-04 | 未 | 未 | 未 | 未 | 未 | — |
-| 08 | 出演枠の★選択・保存・復元 | `selection` | D-01 | 未 | 未 | 未 | 未 | 未 | — |
+| 08 | 出演枠の★選択・保存・復元 | `selection` | D-01 | 未 | 未 | 未 | 未 | 未 | [app-model/F-003・F-004](reviews/app-model/03-ticket-list.md#指摘への対応)。旧★の衝突と、現行枠に照合できない★の扱い |
 | 09 | マイタイテのリスト・表表示 | `my-schedule` | D-02、D-03 | 未 | 未 | 未 | 未 | 未 | — |
 | 10 | 出演者一覧・検索・詳細 | `artists` | E-01、E-02 | 未 | 未 | 未 | 未 | 未 | — |
-| 11 | 出演枠・ステージの時刻調整と中止 | `adjustments` | F-01、F-02 | 未 | 未 | 未 | 未 | 未 | — |
+| 11 | 出演枠・ステージの時刻調整と中止 | `adjustments` | F-01、F-02 | 未 | 未 | 未 | 未 | 未 | [app-model/F-005](reviews/app-model/03-ticket-list.md#指摘への対応)。一括解除と旧枠の調整・中止 |
 | 12 | 手入力予定・予定メモ | `personal` | G-01、G-02 | 未 | 未 | 未 | 未 | 未 | — |
-| 13 | オフライン起動・データ更新・復旧 | `offline` | H-01、H-02、H-03 | 未 | 未 | 未 | 未 | 未 | — |
+| 13 | オフライン起動・データ更新・復旧 | `offline` | H-01、H-02、H-03 | 未 | 未 | 未 | 未 | 未 | [app-model/F-001・F-002](reviews/app-model/03-ticket-list.md#指摘への対応)。カタログの復旧と、後から同キーが収録される更新経路 |
 | 14 | 共通UI・操作性・レスポンシブ表示 | `common-ui` | I-02、I-03 | 未 | 未 | 未 | 未 | 未 | — |
 
 ## 状態と成果物
