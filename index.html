@@ -161,7 +161,10 @@
             class="px-2.5 py-1.5 flex items-center justify-between text-[11px] gap-2"
           >
             <button
+              id="filter-toggle"
               data-action="toggleFilterAccordion"
+              aria-controls="filter-content"
+              aria-expanded="false"
               class="flex items-center gap-1 font-bold text-slate-600 hover:text-purple-600 shrink-0 select-none active:scale-95 transition-transform"
             >
               <i class="fa-solid fa-filter text-purple-500"></i
@@ -208,6 +211,7 @@
           <!-- 展開フィルター -->
           <div
             id="filter-content"
+            inert
             class="filter-transition max-h-0 overflow-hidden bg-slate-50/50"
           >
             <div
