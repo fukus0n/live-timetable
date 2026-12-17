@@ -337,10 +337,7 @@ export async function initData() {
   baseStartHour = Math.floor(state.eventStartMinute / 60);
   baseEndHour = Math.ceil(state.eventEndMinute / 60);
   state.eventDays = event.days;
-  state.selectionStorageKey = `gg_fes_acts_${event.key}`;
-  state.scheduleAdjustmentStorageKey = `morimori_adjustments_${event.key}`;
-  state.manualStorageKey = `morimori_manual_${event.key}`;
-  state.memoStorageKey = `morimori_memos_${event.key}`;
+  Object.assign(state, EventLibrary.settingStorageKeys(event.key));
   state.artists = new Map(artists.map(artist => [
     artist.key, { yomi: "", note: "", ...artist },
   ]));

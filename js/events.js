@@ -17,12 +17,78 @@ function checkImportedEventUnchanged(key, expectedRaw) {
   try {
     if (EventLibrary.getImportedEventRaw(key) === expectedRaw) return true;
   } catch {
+    renderImportedEvents();
     showMessage("取込データを確認できなかったため、操作を中止しました。再読み込みしてからお試しください。", true);
     return false;
   }
   renderImportedEvents();
   showMessage("取込データが変更または削除されたため、操作を中止しました。再読み込みしてからお試しください。", true);
   return false;
+}
+
+function reportRemovalFailure(targets, status, complete) {
+  const removed = [], remaining = [], unknown = [];
+  for (const { label, storageKey, removed: done } of targets) {
+    try {
+      if (localStorage.getItem(storageKey) !== null) remaining.push(label);
+      else if (done) removed.push(label);
+    } catch {
+      unknown.push(label);
+    }
+  }
+  const reason = {
+    changed: "データが変更または削除されたため、操作を中止しました。",
+    unknown: "保存データを確認できなかったため、操作を中止しました。",
+    failed: "削除中にエラーが発生したため、操作を中止しました。",
+    clear: "取込一覧を確認できませんでした。",
+  };
+  const details = [reason[status]];
+  if (removed.length) details.push(`削除済み（${removed.join("・")}）。`);
+  if (remaining.length) details.push(`残っているデータ（${remaining.join("・")}）。`);
+  if (!complete) unknown.push("取込一覧");
+  if (unknown.length) details.push(`確認できない項目（${unknown.join("・")}）。`);
+  details.push("再読み込みして残ったデータを確認し、必要な場合は再試行してください。");
+  showMessage(details.join(" "), true);
+}
+
+async function confirmRemoval(event, raw, button, includeSettings) {
+  if (!checkImportedEventUnchanged(event.key, raw)) return;
+  let targets;
+  try {
+    targets = EventLibrary.removalTargets(event.key, raw, includeSettings);
+  } catch {
+    renderImportedEvents();
+    showMessage("個人設定を確認できなかったため、操作を中止しました。再読み込みしてからお試しください。", true);
+    return;
+  }
+  const prompt = includeSettings
+    ? `「${event.name}」の取込JSONと個人設定（★・調整・手入力・予定メモ）をこのブラウザーから削除しますか？\nこの操作は取り消せません。`
+    : `「${event.name}」の取込JSONをこのブラウザーから削除しますか？\n★・調整・手入力・予定メモは残ります。`;
+  if (!await confirmImportedChange(prompt) || !button.isConnected) return;
+
+  if (includeSettings) {
+    const status = EventLibrary.checkRemovalTargets(targets);
+    if (status !== "clear") {
+      reportRemovalFailure(targets, status, renderImportedEvents());
+      return;
+    }
+    const catalog = await EventLibrary.loadCatalog().catch(() => null);
+    if (!button.isConnected) return;
+    displayedCatalog = catalog;
+    const settingStatus = EventLibrary.importedSettingStatus(event.key, catalog);
+    if (settingStatus !== "clear") {
+      renderImportedEvents();
+      showMessage(`削除を中止しました。${EventLibrary.settingNotices[settingStatus]} 再読み込みしてからお試しください。`, true);
+      return;
+    }
+  }
+  const status = EventLibrary.removeImportedEvent(targets);
+  const complete = renderImportedEvents();
+  if (status !== "clear" || !complete) {
+    reportRemovalFailure(targets, status, complete);
+    return;
+  }
+  showMessage(includeSettings ? "取込JSONと個人設定を削除しました。" : "取込JSONを削除しました。", false);
 }
 
 function makeEventCard(event, { importedRaw = null } = {}) {
@@ -104,21 +170,26 @@ function makeEventCard(event, { importedRaw = null } = {}) {
     });
     actions.appendChild(exportButton);
 
-    const removeButton = document.createElement("button");
-    removeButton.type = "button";
-    removeButton.className = "rounded-lg border border-slate-300 px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50";
-    removeButton.textContent = "取込JSONを削除";
-    removeButton.addEventListener("click", async () => {
-      if (!checkImportedEventUnchanged(event.key, importedRaw)) return;
-      if (!await confirmImportedChange(
-        `「${event.name}」の取込JSONをこのブラウザーから削除しますか？\n★・調整・手入力・予定メモは残ります。`,
-      )) return;
-      if (!checkImportedEventUnchanged(event.key, importedRaw)) return;
-      EventLibrary.removeImportedEvent(event.key);
-      renderImportedEvents();
-      showMessage("取込JSONを削除しました。", false);
-    });
-    actions.appendChild(removeButton);
+    for (const includeSettings of [false, true]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "rounded-lg border border-slate-300 px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50";
+      button.textContent = includeSettings ? "取込JSONと個人設定を削除する" : "取込JSONを削除";
+      if (includeSettings) {
+        button.dataset.removeSettings = "";
+        button.hidden = true;
+      }
+      button.addEventListener("click", async () => {
+        if (button.hidden || button.disabled) return;
+        button.disabled = true;
+        try {
+          await confirmRemoval(event, importedRaw, button, includeSettings);
+        } finally {
+          button.disabled = false;
+        }
+      });
+      actions.appendChild(button);
+    }
   }
   card.appendChild(actions);
   return card;
@@ -126,14 +197,22 @@ function makeEventCard(event, { importedRaw = null } = {}) {
 
 function renderImportedEvents() {
   importedList.replaceChildren();
-  const events = EventLibrary.getImportedEvents();
-  document.getElementById("no-imported-events").classList.toggle("hidden", events.length > 0);
+  const { events, complete } = EventLibrary.getImportedEvents();
+  document.getElementById("no-imported-events").classList.toggle("hidden", !complete || events.length > 0);
+  if (!complete) {
+    const warning = document.createElement("p");
+    warning.className = "text-xs text-rose-700";
+    warning.setAttribute("role", "alert");
+    warning.textContent = "取込一覧をすべて確認できませんでした。再読み込みしてください。";
+    importedList.appendChild(warning);
+  }
   events.forEach(({ data, raw }) => importedList.appendChild(makeEventCard({
     ...data.event,
     stages: data.stages,
     artists: data.artists,
   }, { importedRaw: raw })));
   renderSettingNotices();
+  return complete;
 }
 
 function renderSettingNotices() {
@@ -145,6 +224,8 @@ function renderSettingNotices() {
       : EventLibrary.builtinSettingStatus(key);
     notice.textContent = EventLibrary.settingNotices[status];
     notice.hidden = status === "clear";
+    const removeSettings = notice.closest("article").querySelector("[data-remove-settings]");
+    if (removeSettings) removeSettings.hidden = status !== "clear";
   }
 }
 

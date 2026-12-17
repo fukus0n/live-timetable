@@ -4,6 +4,15 @@ export { validate };
 
 const STORAGE_PREFIX = "morimori.custom-event.";
 
+export function settingStorageKeys(key) {
+  return {
+    selectionStorageKey: `gg_fes_acts_${key}`,
+    scheduleAdjustmentStorageKey: `morimori_adjustments_${key}`,
+    manualStorageKey: `morimori_manual_${key}`,
+    memoStorageKey: `morimori_memos_${key}`,
+  };
+}
+
 export async function loadCatalog() {
   const response = await fetch("./data/event-catalog.json");
   if (!response.ok) throw new Error("イベント一覧を読み込めません。");
@@ -12,15 +21,19 @@ export async function loadCatalog() {
 
 export function getImportedEvents() {
   const events = [];
+  let complete = true;
   try {
     for (let index = 0; index < localStorage.length; index += 1) {
       const storageKey = localStorage.key(index);
       if (!storageKey?.startsWith(STORAGE_PREFIX)) continue;
       const record = readImportedEvent(storageKey.slice(STORAGE_PREFIX.length));
       if (record?.data) events.push(record);
+      else complete = false;
     }
-  } catch {}
-  return events;
+  } catch {
+    complete = false;
+  }
+  return { events, complete };
 }
 
 export function hasLegacyTimeRange(data) {
@@ -84,6 +97,45 @@ export function saveImportedEvent(data) {
   localStorage.setItem(STORAGE_PREFIX + data.event.key, JSON.stringify(data));
 }
 
-export function removeImportedEvent(key) {
-  localStorage.removeItem(STORAGE_PREFIX + key);
+export function removalTargets(key, importedRaw, includeSettings) {
+  const targets = [];
+  if (includeSettings) {
+    const keys = settingStorageKeys(key);
+    for (const [label, storageKey] of [
+      ["★", keys.selectionStorageKey], ["調整", keys.scheduleAdjustmentStorageKey],
+      ["手入力", keys.manualStorageKey], ["予定メモ", keys.memoStorageKey],
+    ]) {
+      targets.push({ label, storageKey, raw: localStorage.getItem(storageKey) });
+    }
+  }
+  // 途中で止まっても一覧から再試行できるよう、本文を最後にする。
+  targets.push({ label: "取込JSON", storageKey: STORAGE_PREFIX + key, raw: importedRaw });
+  return targets;
+}
+
+export function checkRemovalTargets(targets) {
+  try {
+    for (const { storageKey, raw, removed } of targets) {
+      if (localStorage.getItem(storageKey) !== (removed ? null : raw)) return "changed";
+    }
+    return "clear";
+  } catch {
+    return "unknown";
+  }
+}
+
+export function removeImportedEvent(targets) {
+  for (const target of targets) {
+    if (target.raw === null) continue;
+    // 先に消した設定の再作成や、欠損していた設定の新規保存も検知する。
+    const status = checkRemovalTargets(targets);
+    if (status !== "clear") return status;
+    try {
+      localStorage.removeItem(target.storageKey);
+      target.removed = true;
+    } catch {
+      return "failed";
+    }
+  }
+  return checkRemovalTargets(targets);
 }

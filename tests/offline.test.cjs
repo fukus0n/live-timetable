@@ -734,16 +734,19 @@ function importedRemovalFixture() {
     assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), expected);
   };
   const card = page => page.locator("#imported-events article").filter({ hasText: key });
-  const confirm = async (page, accept) => {
+  const removeAll = page => card(page).getByRole("button", { name: "取込JSONと個人設定を削除する" });
+  const confirm = async (page, accept, includeSettings = false) => {
     const pending = page.waitForEvent("dialog");
-    const click = card(page).getByRole("button", { name: /削除$/ }).click();
+    const click = (includeSettings ? removeAll(page) : card(page).getByRole("button", { name: /削除$/ })).click();
     const dialog = await pending;
     if (accept) await dialog.accept();
     else await dialog.dismiss();
     await click;
     return dialog.message();
   };
-  return { original, originalRaw, card, seed, checkStorage, confirm };
+  const values = { ...retained, [bodyKey]: originalRaw };
+  const targets = Object.keys(values).filter(name => name.endsWith(key));
+  return { original, originalRaw, card, seed, checkStorage, confirm, removeAll, values, targets };
 }
 
 test("取込JSONの通常削除は取消・再取込を通じて個人設定4種の原文を残す", async t => {
@@ -791,7 +794,7 @@ test("取込JSONの通常削除は取消・再取込を通じて個人設定4種
 for (const catalogAvailable of [true, false]) {
   const scenario = catalogAvailable ? "同キー収録" : "カタログ取得不能";
   test(`取込JSONの通常削除は${scenario}でも個人設定を残す`, async t => {
-    const { original, card, seed, checkStorage, confirm } = importedRemovalFixture();
+    const { original, card, seed, checkStorage, confirm, removeAll } = importedRemovalFixture();
     const builtin = rangeEvent(original.event.key, null);
     builtin.event.name = "同じキーの収録イベント";
     const { page } = await rangePage(t, rangeCatalog(builtin));
@@ -802,6 +805,7 @@ for (const catalogAvailable of [true, false]) {
     await seed(page);
     if (catalogAvailable) await builtinCard.waitFor();
     else await page.locator("#builtin-events").getByText("イベント一覧を読み込めません。").waitFor();
+    assert.equal(await removeAll(page).count(), 0);
     await confirm(page, true);
     await page.locator("#import-message").filter({ hasText: "削除しました" }).waitFor();
     await checkStorage(page, null);
@@ -814,6 +818,254 @@ for (const catalogAvailable of [true, false]) {
     }
   });
 }
+
+async function traceRemoval(page, failAt) {
+  await page.evaluate(failAt => {
+    window.removals = [];
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) {
+      removals.push(key);
+      if (removals.length === failAt) throw new DOMException("test", "SecurityError");
+      return remove.call(this, key);
+    };
+  }, failAt);
+}
+
+test("取込削除の例外時はその場で止め、残ったカードから再承認して完了できる", async t => {
+  const { page } = await rangePage(t, rangeCatalog(rangeEvent("builtin", null)));
+  const { seed, card, confirm, values, targets } = importedRemovalFixture();
+  const message = page.locator("#import-message");
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  for (const [includeSettings, failAt] of [[false, 1], [true, 1], [true, 3], [true, 5]]) {
+    await seed(page);
+    const order = includeSettings ? targets : targets.slice(-1);
+    await traceRemoval(page, failAt);
+    await confirm(page, true, includeSettings);
+    await page.waitForFunction(() => removals.length > 0);
+    assert.deepEqual(errors, []);
+    await message.waitFor();
+    const text = await message.innerText();
+    assert.doesNotMatch(text, /削除しました/);
+    assert.match(text, /残っている.*取込JSON.*再試行/);
+    if (failAt > 1) assert.match(text, /削除済み.*★・調整/);
+    assert.deepEqual(await page.evaluate(() => removals), order.slice(0, failAt));
+    const expected = { ...values };
+    for (const key of order.slice(0, failAt - 1)) delete expected[key];
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), expected);
+    await card(page).waitFor();
+    await page.reload();
+    await card(page).waitFor();
+    await confirm(page, false, includeSettings);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), expected);
+    await confirm(page, true, includeSettings);
+    await message.filter({ hasText: "削除しました" }).waitFor();
+    for (const key of order) delete expected[key];
+    await page.reload();
+    assert.equal(await card(page).count(), 0);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), expected);
+  }
+});
+
+test("取込JSONと個人設定の明示削除は取消可能で、再取込でも4設定が戻らない", async t => {
+  const { page } = await rangePage(t, rangeCatalog(rangeEvent("builtin", null)));
+  const { original, seed, confirm, card, removeAll, values, targets } = importedRemovalFixture();
+  await seed(page);
+  await page.locator("#builtin-events article").waitFor();
+  assert.equal(await removeAll(page).count(), 1);
+  const prompt = await confirm(page, false, true);
+  assert.match(prompt, /test-remove.*取込JSON.*★・調整・手入力・予定メモ.*削除/);
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), values);
+  await traceRemoval(page);
+  await confirm(page, true, true);
+  await page.locator("#import-message").filter({ hasText: "削除しました" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => removals), targets);
+  for (const key of targets) delete values[key];
+  await page.reload();
+  assert.equal(await card(page).count(), 0);
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), values);
+  const changed = structuredClone(original);
+  changed.artists[0].name = "更新した出演者";
+  for (const data of [original, changed]) {
+    if (data === changed) page.once("dialog", dialog => dialog.accept());
+    await importEvent(page, data);
+    await page.locator("#import-message").filter({ hasText: "追加しました" }).waitFor();
+    await page.reload();
+    await card(page).getByRole("link", { name: "タイテを開く" }).click();
+    await checkTimetable(page, data);
+    const act = page.locator("#stage-columns .cursor-pointer").first();
+    assert.equal(await act.locator(".fa-star").count(), 0);
+    assert.match(await act.textContent(), /10:00-10:25/);
+    assert.equal(await page.locator("#stage-columns").getByText("手入力の予定", { exact: true }).count(), 0);
+    await page.locator("#tab-memos").click();
+    assert.equal(await page.locator("#schedule-memo-list").getByText("保存したメモ", { exact: true }).count(), 0);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), { ...values, [targets.at(-1)]: JSON.stringify(data) });
+    await page.goBack();
+  }
+});
+
+test("明示削除の承認後に収録重複や判定不能になったら通常削除へ切り替えない", async t => {
+  const { original, seed, removeAll, confirm, values, checkStorage } = importedRemovalFixture();
+  const path = "data/event-catalog.json";
+  const overrides = rangeCatalog(rangeEvent("builtin"));
+  const initial = overrides.get(path);
+  const { page } = await rangePage(t, overrides);
+  for (const catalog of [rangeCatalog(original).get(path), "{", '{"events":[]}']) {
+    overrides.set(path, initial);
+    await seed(page);
+    await removeAll(page).waitFor();
+    await traceRemoval(page);
+    overrides.set(path, catalog);
+    await confirm(page, true, true);
+    const message = page.locator("#import-message");
+    await message.filter({ hasText: "中止" }).waitFor();
+    assert.match(await message.innerText(), catalog.includes("test-remove") ? /重複して/ : /確認できない/);
+    assert.equal(await removeAll(page).count(), 0);
+    assert.deepEqual(await page.evaluate(() => removals), []);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), values);
+    await confirm(page, true);
+    await message.filter({ hasText: "削除しました" }).waitFor();
+    await checkStorage(page, null);
+  }
+});
+
+test("明示削除の確認中・収録再照合中に別タブが本文や4設定を変更すると何も消さない", async t => {
+  const { seed, removeAll, values, targets } = importedRemovalFixture();
+  const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("builtin")));
+  const other = await page.context().newPage();
+  await other.goto(base + "events.html");
+  const update = (key, value) => other.evaluate(([key, value]) => {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  }, [key, value]);
+  for (const [index, key] of [...targets, targets[0], targets[1]].entries()) {
+    await seed(page);
+    if (index === 5) await update(key, null);
+    await traceRemoval(page);
+    const expected = { ...values, [key]: values[key] + " " };
+    if (index === 6) delete expected[key];
+    const change = () => update(key, expected[key] ?? null);
+    await removeAll(page).waitFor();
+    if (index % 2 === 0) await page.route("**/data/event-catalog.json", async route => {
+      await change();
+      await route.continue();
+    }, { times: 1 });
+    const pending = page.waitForEvent("dialog");
+    const click = removeAll(page).click();
+    const dialog = await pending;
+    if (index % 2) await change();
+    await dialog.accept();
+    await click;
+    await page.locator("#import-message").filter({ hasText: /変更.*中止.*再試行/ }).waitFor();
+    assert.deepEqual(await page.evaluate(() => removals), []);
+    assert.deepEqual(await other.evaluate(() => ({ ...localStorage })), expected);
+  }
+});
+
+test("明示削除は承認前・承認直後・収録再照合後の設定読取例外で全件を保護する", async t => {
+  const { seed, removeAll, values, targets } = importedRemovalFixture();
+  const { page } = await rangePage(t, rangeCatalog(rangeEvent("builtin")));
+  for (const failAt of [1, 2, 3]) {
+    await seed(page);
+    await traceRemoval(page);
+    await page.evaluate(([key, failAt]) => {
+      const get = Storage.prototype.getItem;
+      let count = 0;
+      Storage.prototype.getItem = function (name) {
+        if (key === name && ++count === failAt) throw new DOMException("test", "SecurityError");
+        return get.call(this, name);
+      };
+    }, [targets[3], failAt]);
+    let dialogs = 0;
+    const accept = dialog => { dialogs++; return dialog.accept(); };
+    page.on("dialog", accept);
+    await removeAll(page).click();
+    await page.locator("#import-message").filter({ hasText: /確認でき.*中止/ }).waitFor();
+    page.off("dialog", accept);
+    assert.equal(dialogs, Number(failAt !== 1));
+    assert.deepEqual(await page.evaluate(() => removals), []);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), values);
+  }
+});
+
+test("明示削除の途中で本文変更・設定再作成を検知したら次の設定も削除しない", async t => {
+  const { seed, confirm, values, targets } = importedRemovalFixture();
+  const { page } = await rangePage(t, rangeCatalog(rangeEvent("builtin")));
+  for (const key of [targets[0], targets.at(-1)]) {
+    await seed(page);
+    await traceRemoval(page);
+    const newRaw = values[key] + " ";
+    await page.evaluate(([key, raw]) => {
+      const remove = Storage.prototype.removeItem;
+      Storage.prototype.removeItem = function (name) {
+        remove.call(this, name);
+        if (removals.length === 1) localStorage.setItem(key, raw);
+      };
+    }, [key, newRaw]);
+    await confirm(page, true, true);
+    await page.locator("#import-message").filter({ hasText: /変更.*中止.*再試行/ }).waitFor();
+    const expected = { ...values };
+    delete expected[targets[0]];
+    expected[key] = newRaw;
+    assert.deepEqual(await page.evaluate(() => removals), targets.slice(0, 1));
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), expected);
+  }
+});
+
+test("取込削除後に列挙・個別読取が失敗したら空表示と成功通知を出さず読めるカードを残す", async t => {
+  const { seed, confirm, card, values, targets } = importedRemovalFixture();
+  const { page } = await rangePage(t, rangeCatalog(rangeEvent("builtin")));
+  for (const mode of ["列挙", "個別", "削除後"]) {
+    await seed(page);
+    await traceRemoval(page, mode === "削除後" ? undefined : 1);
+    await page.evaluate(([mode, bodyKey]) => {
+      const key = Storage.prototype.key;
+      const get = Storage.prototype.getItem;
+      Storage.prototype.key = function (index) {
+        if (removals.length && mode !== "個別") throw new DOMException("test", "SecurityError");
+        return key.call(this, index);
+      };
+      Storage.prototype.getItem = function (name) {
+        if (removals.length && mode === "個別" && name === bodyKey) throw new DOMException("test", "SecurityError");
+        return get.call(this, name);
+      };
+    }, [mode, targets.at(-1)]);
+    await confirm(page, true);
+    await page.locator("#imported-events [role=alert]").waitFor();
+    assert.equal(await page.locator("#no-imported-events").isVisible(), false);
+    assert.equal(await card(page).count(), 0);
+    assert.equal(await page.locator("#imported-events article").count(), Number(mode === "個別"));
+    const text = await page.locator("#import-message").innerText();
+    assert.doesNotMatch(text, /削除しました/);
+    assert.match(text, /確認できない項目.*取込一覧.*再読み込み/);
+    if (mode === "個別") assert.match(text, /確認できない項目.*取込JSON/);
+    if (mode === "削除後") delete values[targets.at(-1)];
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), values);
+    await page.reload();
+    assert.equal(await card(page).count(), Number(mode !== "削除後"));
+  }
+});
+
+test("明示削除で本文だけが残ったときは別タブの編集中の予定メモが復活しない", async t => {
+  const { original, seed, confirm, targets, values } = importedRemovalFixture();
+  const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("builtin")));
+  await seed(page);
+  const other = await page.context().newPage();
+  await other.goto(base + "?event=" + original.event.key + "&source=imported");
+  await checkTimetable(other, original);
+  await fillPersonalDraft(other, "memos", "未保存", "保存したメモ");
+  await traceRemoval(page, 5);
+  await confirm(page, true, true);
+  await page.locator("#import-message").filter({ hasText: /削除済み.*予定メモ.*残っている.*取込JSON/ }).waitFor();
+  await submitPersonal(other);
+  await other.locator("#alert-text").filter({ hasText: /別のタブ.*再読み込み/ }).waitFor();
+  await checkPersonalDraft(other, "未保存");
+  for (const key of targets.slice(0, 4)) delete values[key];
+  assert.deepEqual(await other.evaluate(() => ({ ...localStorage })), values);
+  await confirm(page, true, true);
+  await page.locator("#import-message").filter({ hasText: "削除しました" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => removals), [...targets, targets.at(-1)]);
+});
 
 async function personalPage(t, entries) {
   const event = rangeEvent("personal-test", customRange);
