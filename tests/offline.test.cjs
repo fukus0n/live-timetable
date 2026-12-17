@@ -876,6 +876,289 @@ test("全体表の収録5分枠は名前と時刻と中止・変更を枠内に�
   await checkContent("14:54", "変更");
 });
 
+async function checkOverlapCard(card, labels, starCount = 0, fullName = false) {
+  const { bounds, nameBounds, nameLineHeight, name, timeAndStatus, stars } = await card.evaluate((el, { labels, fullName }) => {
+    const rect = el.getBoundingClientRect();
+    const nameElement = el.querySelector(".line-clamp-2");
+    const nameNode = nameElement.firstChild;
+    const range = new Range();
+    range.setStart(nameNode, 0);
+    range.setEnd(nameNode, fullName ? nameNode.length : Math.min(6, nameNode.length));
+    const name = [...range.getClientRects()].map(rect => rect.toJSON());
+    const timeAndStatus = labels.map(label => {
+      const span = [...el.querySelectorAll("span")].find(span => span.textContent === label);
+      range.selectNodeContents(span);
+      return [...range.getClientRects()].map(rect => rect.toJSON());
+    });
+    return {
+      bounds: {
+        left: rect.left + el.clientLeft, right: rect.right - el.clientLeft,
+        top: rect.top + el.clientTop, bottom: rect.bottom - el.clientTop,
+      },
+      nameBounds: nameElement.getBoundingClientRect().toJSON(),
+      nameLineHeight: parseFloat(getComputedStyle(nameElement).lineHeight),
+      name,
+      timeAndStatus,
+      stars: [...el.querySelectorAll(".fa-star")].map(star => star.getBoundingClientRect().toJSON()),
+    };
+  }, { labels, fullName });
+  if (fullName) {
+    const title = await card.getAttribute("title");
+    assert.equal(name.length, 2, `${title} は2行に折り返す`);
+    assert.ok(nameBounds.height >= 2 * nameLineHeight, `${title} の名前欄に2行分の高さがある`);
+    for (const rect of name) {
+      // フォントの文字矩形は行ボックスより上下に最大1px張り出す場合がある。
+      assert.ok(rect.left >= nameBounds.left && rect.right <= nameBounds.right &&
+        rect.top >= nameBounds.top - 1 && rect.bottom <= nameBounds.bottom + 1,
+      `${title} の表示が名前欄外: ${JSON.stringify(rect)} / ${JSON.stringify(nameBounds)}`);
+    }
+  }
+  assert.equal(stars.length, starCount);
+  for (const rects of [name, ...timeAndStatus, ...stars.map(star => [star])]) {
+    assert.ok(rects.length > 0);
+    for (const rect of rects) {
+      assert.ok(rect.width > 0 && rect.height > 0 && rect.left >= bounds.left && rect.right <= bounds.right &&
+        rect.top >= bounds.top && rect.bottom <= bounds.bottom,
+      `${await card.getAttribute("title")} の表示が枠外: ${JSON.stringify(rect)} / ${JSON.stringify(bounds)}`);
+    }
+  }
+}
+
+test("重複する20分前後の出演枠は日本語・英数字の名前を2行目の末尾まで表示する", async t => {
+  const data = rangeEvent("overlap-name");
+  const acts = [
+    ["jp-19", "東京スペシャルゲスト公演第１部", "10:00", "10:19"],
+    ["jp-20", "東京スペシャルゲスト公演第２部", "10:00", "10:20"],
+    ["jp-21", "東京スペシャルゲスト公演第３部", "10:00", "10:21"],
+    ["ascii-20", "ABCDEFGHIJKLMNOg1g", "10:30", "10:50"],
+    ["ascii-22", "ABCDEFGHIJKLMNOg1p", "10:30", "10:52"],
+    ["ascii-23", "ABCDEFGHIJKLMNOg1q", "10:30", "10:53"],
+  ];
+  data.artists = acts.map(([key, name]) => ({ key, name }));
+  data.schedule.day1["main-stage"] = acts.map(([artistKey, , start, end]) => ({ artistKey, start, end }));
+  assert.deepEqual(EventValidation.validate(data), []);
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base + "?event=overlap-name");
+  await checkTimetable(page, data);
+  await page.evaluate(() => document.fonts.ready);
+  const card = name => page.locator(`#stage-columns [title^="${name}"]`);
+
+  for (const [key, name, start, end] of acts) {
+    const times = key === "jp-19" ? [start, end] : [`${start}-${end}`];
+    await checkOverlapCard(card(name), times, 0, true);
+  }
+
+  for (const index of [1, 3]) {
+    const target = card(acts[index][1]);
+    for (let click = 0; click < 2; click++) await page.mouse.click(...await cardCenter(target));
+    await checkOverlapCard(target, [`${acts[index][2]}-${acts[index][3]}`], 2, true);
+  }
+  await page.locator("#schedule-adjust-toggle").click();
+  const target = card(acts[3][1]);
+  const adjust = page.locator("#act-adjustment-modal");
+  await page.mouse.click(...await cardCenter(target));
+  await adjust.locator("#act-adjustment-start").fill("10:31");
+  await adjust.locator("#act-adjustment-end").fill("10:51");
+  await adjust.locator("[type=submit]").click();
+  await checkOverlapCard(target, ["10:31-10:51", "変更"], 2, true);
+  await page.mouse.click(...await cardCenter(target));
+  await adjust.locator("#act-adjustment-cancel").click();
+  await checkOverlapCard(target, ["10:31-10:51", "中止"], 2, true);
+
+  await page.reload();
+  await checkTimetable(page, data);
+  await page.evaluate(() => document.fonts.ready);
+  await checkOverlapCard(card(acts[1][1]), ["10:00-10:20"], 2, true);
+  await checkOverlapCard(target, ["10:31-10:51", "中止"], 2, true);
+});
+
+async function checkGridWidths(page, my = false) {
+  const ids = my
+    ? ["my-timeline-grid", "my-stage-columns", "my-current-time-line", "my-grid-scroll-container"]
+    : ["timeline-grid", "stage-columns", "current-time-line", "timeline-scroll-container"];
+  if (my) {
+    await page.waitForFunction(([grid, , line]) =>
+      document.getElementById(grid).getBoundingClientRect().width ===
+      document.getElementById(line).getBoundingClientRect().width, ids);
+  }
+  const { columns, body, grid, line, viewport } = await page.evaluate(ids => {
+    const [grid, body, line, scroll] = ids.map(id => document.getElementById(id));
+    const width = el => el.getBoundingClientRect().width;
+    return {
+      columns: [...body.children].map(col => width(col)),
+      body: width(body), grid: width(grid), line: width(line), viewport: scroll.clientWidth,
+    };
+  }, ids);
+  assert.ok(Math.abs(columns.reduce((sum, width) => sum + width, 0) - body) < 1);
+  assert.equal(grid, body + 40);
+  assert.equal(line, grid);
+  assert.ok(grid >= viewport);
+  return { columns, grid, viewport };
+}
+
+test("収録GGFの9件重複は各出演者を判別して選べ、スクロール後も見出しと時間軸が固定される", async t => {
+  const base = await startServer(t, new Map());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: "block", viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(10000);
+  await page.goto(base + "?event=ggf-2026");
+  await page.locator("#day-day2-btn").click();
+  const initial = await checkGridWidths(page);
+  await page.locator("#filter-toggle").click();
+  const toggleTokuten = enable => page.locator(`[data-category="tokuten"][data-enable="${enable}"]`).click();
+  await toggleTokuten(true);
+  const column = page.locator("#stage-columns > div").filter({ has: page.locator(".stage-header-sticky", { hasText: "特典会 B" }) });
+  const cards = column.locator("[title]").filter({ hasText: "20:00-21:00" });
+  assert.equal(await cards.count(), 9);
+  await page.evaluate(() => document.fonts.ready);
+  await page.locator("#filter-toggle").click();
+  for (const card of await cards.all()) {
+    await checkOverlapCard(card, ["20:00-21:00"]);
+    const center = await cardCenter(card);
+    assert.equal(await card.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), center), true);
+  }
+  const representative = cards.filter({ hasText: "ROOKEY♡ROOKEYS" });
+  for (let count = 1; count <= 2; count++) {
+    await page.mouse.click(...await cardCenter(representative));
+    await checkOverlapCard(representative, ["20:00-21:00"], count);
+  }
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("gg_fes_acts_ggf-2026"))),
+    { "day2:tk_b:ruukiiruukiizu:20:00": 2 });
+
+  await checkGridWidths(page);
+  const scroll = page.locator("#timeline-scroll-container");
+  await scroll.evaluate(el => el.scrollTo({ left: el.scrollWidth, top: 180, behavior: "instant" }));
+  const scrollBox = await scroll.boundingBox();
+  const last = page.locator("#stage-columns .stage-header-sticky").last();
+  const lastBox = await last.boundingBox();
+  const lastColumn = await last.locator("..").boundingBox();
+  assert.equal(lastBox.width, lastColumn.width - 1);
+  assert.equal(lastBox.y, scrollBox.y);
+  assert.ok(lastBox.x >= scrollBox.x && lastBox.x + lastBox.width <= scrollBox.x + scrollBox.width);
+  const timeTitle = await page.locator(".timeline-axis-title").boundingBox();
+  assert.equal(timeTitle.y, scrollBox.y);
+  assert.equal(timeTitle.x, scrollBox.x);
+  assert.equal((await page.locator("#time-axis").boundingBox()).x, scrollBox.x);
+  await page.locator("#filter-toggle").click();
+  await toggleTokuten(false);
+  assert.equal(await column.count(), 0);
+  assert.deepEqual(await checkGridWidths(page), initial);
+});
+
+test("重複幅は日付と調整に追従し、マイタイテ切替・リサイズでも列幅が揃う", async t => {
+  const data = rangeEvent("overlap-width");
+  const longName = "SilverlightFestivalPerformanceSpecialEdition".repeat(3);
+  const acts = [
+    ["first", "出演者A", "10:00", "10:30"],
+    ["second", "出演者B", "10:00", "10:30"],
+    ["third", longName, "10:00", "10:40"],
+    ["next", "空いたレーン", "10:30", "10:50"],
+    ["solo", "重複後の単独枠", "10:50", "11:10"],
+    ["short", "短い出演枠A", "10:00", "10:01"],
+    ["adjacent", "短い出演枠B", "10:01", "10:02"],
+  ];
+  const slots = acts.map(([artistKey, , start, end]) => ({ artistKey, start, end }));
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.stages.push({ key: "short-stage", name: "短枠ステージ", category: "live" });
+  data.artists = acts.map(([key, name]) => ({ key, name }));
+  data.schedule = {
+    day1: { "main-stage": slots.slice(0, 5) },
+    day2: { "main-stage": [slots[4]], "short-stage": slots.slice(5) },
+  };
+  assert.deepEqual(EventValidation.validate(data), []);
+  const base = await startServer(t, rangeCatalog(data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: "block", viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(10000);
+  await page.goto(base + "?event=overlap-width");
+  await checkTimetable(page, data);
+  await page.evaluate(() => document.fonts.ready);
+
+  const card = index => page.locator(`#stage-columns [title^="${acts[index][1]}"]`);
+  const narrow = await checkGridWidths(page);
+  assert.deepEqual(narrow.columns.slice(1), [125, 125]);
+  assert.ok(narrow.columns[0] > 125);
+  const lane = await card(0).boundingBox();
+  const reusedLane = await card(3).boundingBox();
+  assert.equal(reusedLane.x, lane.x);
+  assert.equal(reusedLane.width, lane.width);
+  assert.equal((await card(4).boundingBox()).width, narrow.columns[0] - 9);
+  await page.mouse.click(...await cardCenter(card(2)));
+  await page.mouse.click(...await cardCenter(card(2)));
+  await checkOverlapCard(card(2), ["10:00-10:40"], 2);
+  assert.equal(await card(2).getAttribute("title"), longName);
+  await page.mouse.move(...await cardCenter(card(2)));
+  await page.mouse.down();
+  await page.locator("#artist-detail-modal").waitFor();
+  await page.mouse.up();
+  assert.equal(await page.locator("#modal-artist-name").textContent(), longName);
+  await page.locator("#artist-detail-modal button[data-action=closeArtistDetailModal]").first().click();
+
+  await page.locator("#schedule-adjust-toggle").click();
+  const adjust = page.locator("#act-adjustment-modal");
+  await page.mouse.click(...await cardCenter(card(2)));
+  await adjust.locator("#act-adjustment-start").fill("10:01");
+  await adjust.locator("[type=submit]").click();
+  await checkOverlapCard(card(2), ["10:01-10:40", "変更"], 2);
+  await card(2).locator("..").getByRole("button", { name: "調整", exact: true }).click();
+  await page.locator("#stage-adjustment-cancel").click();
+  await checkOverlapCard(card(2), ["10:01-10:40", "中止"], 2);
+  await page.locator("#stage-adjustment-cancel").click();
+  await page.locator("button[data-action=closeStageAdjustment]").click();
+  for (const [index, start, end] of [[0, "11:20", "11:40"], [1, "11:50", "12:10"]]) {
+    await page.mouse.click(...await cardCenter(card(index)));
+    await adjust.locator("#act-adjustment-start").fill(start);
+    await adjust.locator("#act-adjustment-end").fill(end);
+    await adjust.locator("[type=submit]").click();
+  }
+  assert.ok((await checkGridWidths(page)).columns[0] < narrow.columns[0]);
+  await page.mouse.click(...await cardCenter(card(2)));
+  await adjust.locator("#act-adjustment-end").fill("10:30");
+  await adjust.locator("[type=submit]").click();
+  assert.deepEqual((await checkGridWidths(page)).columns, [125, 125, 125]);
+  for (const index of [0, 1, 2]) {
+    await page.mouse.click(...await cardCenter(card(index)));
+    await adjust.locator("[data-action=clearActAdjustment]").click();
+  }
+  assert.deepEqual(await checkGridWidths(page), narrow);
+
+  await page.locator("#day-day2-btn").click();
+  const day2 = await checkGridWidths(page);
+  assert.equal(day2.columns[0], 125);
+  assert.ok(day2.columns[1] > 125);
+  await checkOverlapCard(card(5), ["10:00", "10:01"]);
+  await checkActSeparation(card(5), card(6));
+  await page.locator("#day-day1-btn").click();
+  assert.deepEqual(await checkGridWidths(page), narrow);
+
+  const wide = { width: 1200, height: 844 };
+  const resize = async (viewport, my = false) => {
+    await page.setViewportSize(viewport);
+    await page.waitForFunction(width => innerWidth === width, viewport.width);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return checkGridWidths(page, my);
+  };
+  const expanded = await resize(wide);
+  assert.equal(expanded.grid, expanded.viewport);
+  const mobile = { width: 390, height: 844 };
+  assert.deepEqual(await resize(mobile), narrow);
+  await page.locator("#schedule-mode-my").click();
+  await page.locator("#my-style-grid-btn").click();
+  const my = await resize(wide, true);
+  assert.deepEqual(my.columns, [my.viewport - 40]);
+  assert.equal(await page.locator("#my-stage-columns .fa-star").count(), 2);
+  await page.locator("#my-style-list-btn").click();
+  await page.locator("#my-schedule-list").getByText(longName, { exact: true }).waitFor();
+  await page.setViewportSize(mobile);
+  await page.locator("#schedule-mode-all").click();
+  assert.deepEqual(await checkGridWidths(page), narrow);
+  await page.locator("#schedule-mode-my").click();
+  await page.locator("#my-schedule-list").getByText(longName, { exact: true }).waitFor();
+});
+
 test("取込の同キーに原文があれば、読めない保存値でも置換を確認する", async t => {
   const { page, base } = await rangePage(t, new Map());
   const key = "test-replace";

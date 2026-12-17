@@ -39,6 +39,10 @@ body {
   z-index: 40 !important;
 }
 
+#current-time-line {
+  transition-property: top;
+}
+
 .z-timeline-axis {
   z-index: 30 !important;
   background-color: #f8fafc !important;
