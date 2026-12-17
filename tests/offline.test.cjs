@@ -518,7 +518,7 @@ async function importTabs(t) {
       [key, otherKey, starKey]), [expected, otherRaw, star]);
   };
   const card = page => page.locator("#imported-events article").filter({ hasText: original.event.name });
-  const remove = page => card(page).getByRole("button", { name: "削除", exact: true });
+  const remove = page => card(page).getByRole("button", { name: "取込JSONを削除", exact: true });
   const replace = async (sameName = true) => {
     const data = structuredClone(original);
     data.artists[0].name = "別タブの出演者";
@@ -708,6 +708,111 @@ function personalEntry(id, name, start, end, dayKey = "day1") {
   return { id, dayKey, name, start, end, note: "" };
 }
 
+function importedRemovalFixture() {
+  const original = rangeEvent("test-remove", null);
+  const other = rangeEvent("other-import", null);
+  const key = original.event.key;
+  const bodyKey = "morimori.custom-event." + key;
+  const originalRaw = JSON.stringify(original, null, 2);
+  const retained = {
+    "morimori.custom-event.other-import": JSON.stringify(other, null, 2),
+    [`gg_fes_acts_${key}`]: '{ "day1:main-stage:artist-a:10:00": 1 }',
+    [`morimori_adjustments_${key}`]: JSON.stringify({ acts: { [firstAdjustment]: { startOffset: 5 } }, stages: {} }, null, 2),
+    [`morimori_manual_${key}`]: JSON.stringify([personalEntry("manual", "手入力の予定", "12:00", "12:30")], null, 2),
+    [`morimori_memos_${key}`]: JSON.stringify([personalEntry("memo", "保存したメモ", "13:00", "13:30")], null, 2),
+    "gg_fes_acts_other-import": "{ }",
+    "morimori_memos_other-import": "[ ]",
+  };
+  const seed = async page => {
+    await page.evaluate(values => Object.assign(localStorage, values), { ...retained, [bodyKey]: originalRaw });
+    await page.reload();
+  };
+  const checkStorage = async (page, raw) => {
+    const expected = raw === null ? retained : { ...retained, [bodyKey]: raw };
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), expected);
+  };
+  const card = page => page.locator("#imported-events article").filter({ hasText: key });
+  const confirm = async (page, accept) => {
+    const pending = page.waitForEvent("dialog");
+    const click = card(page).getByRole("button", { name: /削除$/ }).click();
+    const dialog = await pending;
+    if (accept) await dialog.accept();
+    else await dialog.dismiss();
+    await click;
+    return dialog.message();
+  };
+  return { original, originalRaw, card, seed, checkStorage, confirm };
+}
+
+test("取込JSONの通常削除は取消・再取込を通じて個人設定4種の原文を残す", async t => {
+  const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("builtin", null)));
+  const { original, originalRaw, card, seed, checkStorage, confirm } = importedRemovalFixture();
+  const message = page.locator("#import-message");
+  await seed(page);
+  await confirm(page, false);
+  await checkStorage(page, originalRaw);
+
+  const label = await card(page).getByRole("button", { name: /削除$/ }).textContent();
+  const prompt = await confirm(page, true);
+  await message.filter({ hasText: "削除しました" }).waitFor();
+  await checkStorage(page, null);
+  assert.equal(label, "取込JSONを削除");
+  assert.match(prompt, /test-remove.*取込JSON.*削除しますか？/);
+  assert.match(prompt, /★・調整・手入力・予定メモ.*残ります/);
+  await page.reload();
+  assert.equal(await card(page).count(), 0);
+
+  const changed = structuredClone(original);
+  changed.event.name = "test-remove 更新版";
+  Object.assign(changed.schedule.day1["main-stage"][0], { start: "11:00", end: "11:25" });
+  for (const [data, matched] of [[original, true], [changed, false]]) {
+    await importEvent(page, data);
+    await message.filter({ hasText: "追加しました" }).waitFor();
+    await card(page).getByRole("link", { name: "タイテを開く" }).click();
+    await checkTimetable(page, data);
+    const act = page.locator("#stage-columns .cursor-pointer").first();
+    assert.equal(await act.locator(".fa-star").count(), Number(matched));
+    assert.match(await act.textContent(), matched ? /10:05-10:25/ : /11:00-11:25/);
+    await page.locator("#stage-columns").getByText("手入力の予定", { exact: true }).waitFor();
+    await page.locator("#tab-memos").click();
+    await page.locator("#schedule-memo-list").getByText("保存したメモ", { exact: true }).waitFor();
+    await checkStorage(page, JSON.stringify(data));
+    if (matched) {
+      await page.goto(base + "events.html");
+      await confirm(page, true);
+      await message.filter({ hasText: "削除しました" }).waitFor();
+      await checkStorage(page, null);
+    }
+  }
+});
+
+for (const catalogAvailable of [true, false]) {
+  const scenario = catalogAvailable ? "同キー収録" : "カタログ取得不能";
+  test(`取込JSONの通常削除は${scenario}でも個人設定を残す`, async t => {
+    const { original, card, seed, checkStorage, confirm } = importedRemovalFixture();
+    const builtin = rangeEvent(original.event.key, null);
+    builtin.event.name = "同じキーの収録イベント";
+    const { page } = await rangePage(t, rangeCatalog(builtin));
+    const builtinCard = page.locator("#builtin-events article").filter({ hasText: builtin.event.name });
+    if (!catalogAvailable) {
+      await page.route("**/data/event-catalog.json", route => route.fulfill({ status: 503 }));
+    }
+    await seed(page);
+    if (catalogAvailable) await builtinCard.waitFor();
+    else await page.locator("#builtin-events").getByText("イベント一覧を読み込めません。").waitFor();
+    await confirm(page, true);
+    await page.locator("#import-message").filter({ hasText: "削除しました" }).waitFor();
+    await checkStorage(page, null);
+    await page.reload();
+    assert.equal(await card(page).count(), 0);
+    if (catalogAvailable) {
+      await builtinCard.getByRole("link", { name: "タイテを開く" }).click();
+      await checkTimetable(page, builtin);
+      await checkStorage(page, null);
+    }
+  });
+}
+
 async function personalPage(t, entries) {
   const event = rangeEvent("personal-test", customRange);
   event.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
@@ -873,7 +978,7 @@ test("格納キーと本文キーが違う取込を一覧とタイテから除�
   assert.deepEqual(await cards.locator("a").evaluateAll(links => links.map(link => link.getAttribute("href"))),
     ["./index.html?event=b&source=imported"]);
   const rightCard = cards.filter({ hasText: "right" });
-  assert.equal(await rightCard.getByRole("button", { name: "削除", exact: true }).count(), 1);
+  assert.equal(await rightCard.getByRole("button", { name: "取込JSONを削除", exact: true }).count(), 1);
   const pendingDownload = page.waitForEvent("download");
   await rightCard.getByRole("button", { name: "JSONを書き出す" }).click();
   const download = await pendingDownload;

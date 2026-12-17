@@ -100,14 +100,16 @@ function makeEventCard(event, { importedRaw = null } = {}) {
     const removeButton = document.createElement("button");
     removeButton.type = "button";
     removeButton.className = "rounded-lg border border-slate-300 px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50";
-    removeButton.textContent = "削除";
+    removeButton.textContent = "取込JSONを削除";
     removeButton.addEventListener("click", async () => {
       if (!checkImportedEventUnchanged(event.key, importedRaw)) return;
-      if (!await confirmImportedChange(`「${event.name}」をこのブラウザーから削除しますか？`)) return;
+      if (!await confirmImportedChange(
+        `「${event.name}」の取込JSONをこのブラウザーから削除しますか？\n★・調整・手入力・予定メモは残ります。`,
+      )) return;
       if (!checkImportedEventUnchanged(event.key, importedRaw)) return;
       EventLibrary.removeImportedEvent(event.key);
       renderImportedEvents();
-      showMessage("イベントを削除しました。", false);
+      showMessage("取込JSONを削除しました。", false);
     });
     actions.appendChild(removeButton);
   }
