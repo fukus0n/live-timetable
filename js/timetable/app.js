@@ -242,7 +242,10 @@ function updateCounter() {
 
 function toggleFilterAccordion() {
   isFilterOpen = !isFilterOpen;
-  $("filter-content").style.maxHeight = isFilterOpen ? "300px" : "0px";
+  const panel = $("filter-content");
+  panel.inert = !isFilterOpen;
+  panel.style.maxHeight = isFilterOpen ? "300px" : "0px";
+  $("filter-toggle").setAttribute("aria-expanded", String(isFilterOpen));
   $("filter-chevron").classList.toggle("rotate-180", isFilterOpen);
 }
 

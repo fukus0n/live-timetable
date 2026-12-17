@@ -363,6 +363,123 @@ function rangeCatalog(...events) {
   ]);
 }
 
+test("閉じたエリアパネルを操作できず、開閉と選択が画面を往復しても揃う", async t => {
+  const data = rangeEvent("area-test");
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day2 = data.schedule.day1;
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const original = {
+    "gg_fes_acts_area-test": '{ "day1:main-stage:artist-a:10:00": 1 }',
+    "morimori_adjustments_area-test": '{ "acts": {}, "stages": {} }',
+    "morimori_manual_area-test": "[ ]",
+    "morimori_memos_area-test": "[\n]",
+  };
+  await page.evaluate(values => {
+    for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
+  }, original);
+  await page.goto(base + "?event=area-test");
+  await checkTimetable(page, data);
+
+  const toggle = page.locator('[data-action="toggleFilterAccordion"]');
+  const panel = page.locator("#filter-content");
+  const live = panel.locator("#live-stage-filters button");
+  const category = (name, enable) => panel.locator(`[data-category="${name}"][data-enable="${enable}"]`);
+  const columns = page.locator("#stage-columns .stage-header-sticky");
+  const selection = async () => ({
+    columns: await columns.allTextContents(),
+    count: await page.locator("#filter-summary-count").textContent(),
+  });
+  const initial = await selection();
+  const manualOnly = { columns: [initial.columns[1]], count: "(1/2 エリア選択中)" };
+  const stored = () => page.evaluate(keys =>
+    Object.fromEntries(keys.map(key => [key, localStorage.getItem(key)])), Object.keys(original));
+  const focusInPanel = () => panel.evaluate(el => el.contains(document.activeElement));
+  const checkPanel = async open => {
+    await panel.evaluate(async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+    });
+    assert.equal((await panel.boundingBox()).height > 0, open);
+    assert.equal(await panel.evaluate(el => el.inert), !open);
+    assert.equal(await toggle.getAttribute("aria-expanded"), String(open));
+    assert.equal(await toggle.getAttribute("aria-controls"), "filter-content");
+    assert.equal(await page.locator("#filter-chevron").evaluate(el => el.classList.contains("rotate-180")), open);
+  };
+  const checkClosedKeyboard = async expected => {
+    await toggle.focus();
+    const focusedInside = [];
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press("Tab");
+      focusedInside.push(await focusInPanel());
+    }
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await selection(), expected, "閉じたパネルで Enter を押しても列と件数は同じ");
+    assert.deepEqual(await stored(), original);
+    assert.ok(focusedInside.every(inside => !inside), "Tab で閉じたパネルに入らない");
+    await page.locator("#stage-columns").getByRole("button", { name: "+追加", exact: true }).focus();
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focusInPanel(), false, "Shift+Tab で閉じたパネルに入らない");
+  };
+  const roundTrip = async (open, expected) => {
+    for (const selector of ["#day-day2-btn", "#day-day1-btn", "#tab-list", "#tab-memos", "#tab-schedule",
+      "#schedule-mode-my", "#my-style-grid-btn", "#my-style-list-btn", "#schedule-mode-all"]) {
+      await page.locator(selector).click();
+      if (await toggle.isVisible()) {
+        await checkPanel(open);
+        assert.deepEqual(await selection(), expected);
+      }
+    }
+  };
+  const pressEnter = async element => {
+    await element.focus();
+    assert.equal(await focusInPanel(), true);
+    await page.keyboard.press("Enter");
+  };
+
+  assert.equal(initial.columns.length, 2);
+  assert.equal(initial.count, "(2/2 エリア選択中)");
+  await checkClosedKeyboard(initial);
+  await checkPanel(false);
+
+  await toggle.press("Enter");
+  await checkPanel(true);
+  for (let i = 0; i < 5; i++) await page.keyboard.press("Tab");
+  assert.equal(await live.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await selection(), manualOnly);
+  for (const button of [panel.locator("#manual-stage-filters button"), category("manual", false),
+    category("tokuten", true), category("ennichi", false)]) {
+    await pressEnter(button);
+    assert.deepEqual(await selection(), manualOnly);
+  }
+  await roundTrip(true, manualOnly);
+  await pressEnter(category("live", true));
+  assert.deepEqual(await selection(), initial);
+  await pressEnter(category("live", false));
+  assert.deepEqual(await selection(), manualOnly);
+
+  await toggle.evaluate(el => { el.click(); el.click(); });
+  await checkPanel(true);
+  const hitTests = await toggle.evaluate(el => {
+    const panel = document.getElementById(el.getAttribute("aria-controls"));
+    const button = panel.querySelector('[data-category="live"][data-enable="true"]');
+    const rect = button.getBoundingClientRect();
+    const hitsButton = () => button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    const before = hitsButton();
+    el.click();
+    return [before, hitsButton()];
+  });
+  assert.deepEqual(hitTests, [true, false], "閉じるアニメーション中もポインターが分類ボタンを指さない");
+  await checkPanel(false);
+  await checkClosedKeyboard(manualOnly);
+  await roundTrip(false, manualOnly);
+  await checkClosedKeyboard(manualOnly);
+
+  await page.reload();
+  await checkTimetable(page, data);
+  await checkPanel(false);
+  await checkClosedKeyboard(initial);
+});
+
 test("取込の同キーに原文があれば、読めない保存値でも置換を確認する", async t => {
   const { page, base } = await rangePage(t, new Map());
   const key = "test-replace";
