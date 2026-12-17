@@ -380,6 +380,7 @@
     <!-- モーダル & トースト -->
     <div
       id="artist-detail-modal"
+      role="dialog" aria-modal="true" aria-labelledby="modal-artist-name"
       class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[100] flex items-center justify-center p-4 transition-all duration-200"
       data-action="closeArtistDetailModal"
     >
@@ -404,6 +405,7 @@
           </div>
           <button
             data-action="closeArtistDetailModal"
+            aria-label="閉じる"
             class="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-white hover:bg-white/20 active:scale-90 transition-all"
           >
             <i class="fa-solid fa-xmark text-xs"></i>
@@ -429,6 +431,7 @@
 
     <div
       id="act-adjustment-modal"
+      role="dialog" aria-modal="true" aria-labelledby="act-adjustment-title"
       class="hidden fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
       data-action="closeActAdjustment"
     >
@@ -452,6 +455,7 @@
 
     <div
       id="stage-adjustment-modal"
+      role="dialog" aria-modal="true" aria-labelledby="stage-adjustment-title"
       class="hidden fixed inset-0 z-[121] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
       data-action="closeStageAdjustment"
     >
@@ -478,6 +482,7 @@
 
     <div
       id="manual-entry-modal"
+      role="dialog" aria-modal="true" aria-labelledby="manual-entry-title"
       class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[110] flex items-center justify-center p-4"
       data-action="closeManualEntryForm"
     >

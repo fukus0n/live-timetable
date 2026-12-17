@@ -1234,6 +1234,10 @@ test("手入力と予定メモのIDが一致していても種類ごとに追加
     expected[i] = JSON.stringify([edited, otherDay]);
     assert.deepEqual(await stored(), expected);
 
+    await page.reload();
+    await ready();
+    await page.locator(tab).click();
+    assert.equal(await list.getByText(otherDay.name, { exact: true }).count(), 0);
     await list.getByText(edited.name, { exact: true }).click();
     for (const accept of [false, true]) {
       const pending = page.waitForEvent("dialog");
@@ -1704,6 +1708,158 @@ const secondAdjustment = "day1:main-stage:artist-a:11:0:11:25";
 function shiftStageBy(page, minutes) {
   return page.locator(`[data-action="shiftStageSchedule"][data-value="${minutes}"]`).click();
 }
+
+test("モーダルの操作中は日付・タブ・モード・調整に移れず、閉じると操作位置が戻る", async t => {
+  const { page } = await personalPage(t, [[], []]);
+  const adjust = page.locator("#schedule-adjust-toggle");
+  const stage = page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true });
+  const checkModal = async (id, initial, close, restored) => {
+    const modal = page.locator("#" + id);
+    assert.equal(await modal.locator(initial).evaluate(el => el === document.activeElement), true, id);
+    // 実際にTab順を両方向にたどる。ブラウザー自身や通知の閉じるボタンは背面操作に含めない。
+    const background = "header, nav, #schedule-mode-switcher, main";
+    for (const key of ["Shift+Tab", "Tab"]) {
+      for (let i = 0; i < 24; i++) {
+        await page.keyboard.press(key);
+        assert.equal(await page.evaluate(selector => !!document.activeElement.closest(selector), background), false, id);
+      }
+    }
+    for (const selector of ["#day-day2-btn", "#tab-memos", "#schedule-mode-all", "#schedule-mode-my", "#schedule-adjust-toggle"]) {
+      await page.locator(selector).focus();
+      assert.equal(await page.locator(selector).evaluate(el => el === document.activeElement), false, selector);
+    }
+    const closeButton = modal.locator(close);
+    for (let i = 0; i < 20 && !await closeButton.evaluate(el => el === document.activeElement); i++) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await closeButton.evaluate(el => el === document.activeElement), true, id);
+    await page.keyboard.press("Enter");
+    await modal.waitFor({ state: "hidden" });
+    assert.equal(await restored.evaluate(el => el === document.activeElement), true, id);
+  };
+  await adjust.click();
+  await stage.click();
+  // 開く前に始まった長押しの処理が遅れて到着しても、背面にもう一つ開かない。
+  await page.evaluate(async () => {
+    const { state } = await import("./js/timetable/model.js");
+    const act = state.currentSchedules[0];
+    (await import("./js/timetable/adjustments.js")).openActAdjustment(act.id);
+    (await import("./js/timetable/artists.js")).showArtistDetailModal(act.groupId);
+  });
+  assert.equal(await page.getByRole("dialog").count(), 1);
+  await checkModal("stage-adjustment-modal", "#shift-from", "button[data-action=closeStageAdjustment]", stage);
+  await page.locator("#stage-columns .cursor-pointer").click();
+  await checkModal("act-adjustment-modal", "#act-adjustment-start", "button[data-action=closeActAdjustment]", adjust);
+  await page.locator("#day-day2-btn").press("Enter");
+  await stage.click();
+  assert.match(await page.locator("#stage-adjustment-title").innerText(), /^2日/);
+  await page.locator("button[data-action=closeStageAdjustment]").click();
+  await page.locator("#tab-list").click();
+  await page.locator("#artist-directory").getByText("出演者名", { exact: true }).click();
+  await checkModal("artist-detail-modal", "button[aria-label=閉じる]", "button:text-is('閉じる')", page.locator("#tab-list"));
+  for (const { tab, add } of Object.values(personalViews)) {
+    await page.locator(tab).click();
+    const button = page.getByRole("button", { name: add, exact: true });
+    await button.click();
+    await checkModal("manual-entry-modal", "#manual-entry-name", "button:text-is('キャンセル')", button);
+  }
+});
+
+test("両日の調整があるときもステージの移動・中止・取消・解除は開いた日だけに反映する", async t => {
+  const data = rangeEvent("modal-test");
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day2 = { "main-stage": [{ artistKey: "artist-a", start: "11:00", end: "11:25" }] };
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  await page.goto(base + "?event=modal-test");
+  await checkTimetable(page, data);
+  const act = page.locator("#stage-columns .cursor-pointer");
+  const stage = page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true });
+  const cancel = page.locator("#stage-adjustment-cancel");
+  const close = page.locator("button[data-action=closeStageAdjustment]");
+  const stored = () => page.evaluate(() => localStorage.getItem("morimori_adjustments_modal-test"));
+  const expected = { acts: {}, stages: {} };
+  await page.locator("#schedule-adjust-toggle").click();
+  for (const [day, key] of [["day2", "day2:main-stage:artist-a:11:0:11:25"], ["day1", firstAdjustment]]) {
+    await page.locator("#day-" + day + "-btn").click();
+    await act.click();
+    await page.locator("#act-adjustment-cancel").click();
+    expected.acts[key] = { cancelled: true, startOffset: 0, endOffset: 0 };
+    assert.deepEqual(JSON.parse(await stored()), expected);
+    await stage.click();
+    await shiftStageBy(page, 5);
+    expected.acts[key] = { cancelled: true, startOffset: 5, endOffset: 5 };
+    assert.deepEqual(JSON.parse(await stored()), expected);
+    for (const cancelled of day === "day1" ? [true, false, true] : [true]) {
+      await cancel.click();
+      expected.stages[day + ":main-stage"] = { cancelled };
+      assert.deepEqual(JSON.parse(await stored()), expected);
+    }
+    if (day === "day2") await close.click();
+  }
+  const clear = page.locator("button[data-action=clearStageAdjustments]");
+  const before = await stored();
+  page.once("dialog", dialog => dialog.dismiss());
+  await clear.click();
+  assert.equal(await stored(), before);
+  page.once("dialog", dialog => dialog.accept());
+  await clear.click();
+  await page.locator("#stage-adjustment-summary").filter({ hasText: "開催予定 · 時刻変更 0" }).waitFor();
+  delete expected.acts[firstAdjustment];
+  delete expected.stages["day1:main-stage"];
+  assert.deepEqual(JSON.parse(await stored()), expected);
+  await close.click();
+  assert.equal(await page.locator("#schedule-adjust-toggle").evaluate(el => el === document.activeElement), true);
+  await page.reload();
+  await checkTimetable(page, data);
+  assert.match(await act.textContent(), /10:00-10:25/);
+  assert.equal(await act.locator(".slot-status").count(), 0);
+  await page.locator("#day-day2-btn").click();
+  assert.match(await act.textContent(), /11:05-11:30/);
+  assert.equal(await act.locator(".slot-status").innerText(), "中止");
+});
+
+// 画面の操作制限と独立に、保存処理が対象日を検査していることを確かめる。
+function setModelDay(page, day) {
+  return page.evaluate(async day => {
+    (await import("./js/timetable/model.js")).state.currentDay = day;
+  }, day);
+}
+
+test("モーダルを開いた日と現在日が違えば両日の保存値・モデルと入力を保つ", async t => {
+  const entries = ["day1", "day2"].map(day => personalEntry(day, day, "10:00", "10:25", day));
+  const { page } = await personalPage(t, [entries, entries]);
+  const snapshot = () => page.evaluate(async () => {
+    const { scheduleAdjustments, manualEntries, scheduleMemos } = (await import("./js/timetable/model.js")).state;
+    return { storage: { ...localStorage }, scheduleAdjustments, manualEntries, scheduleMemos };
+  });
+  await page.locator("#schedule-adjust-toggle").click();
+  await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  const initial = await snapshot();
+  await setModelDay(page, "day2");
+  const clear = page.locator("button[data-action=clearStageAdjustments]");
+  let confirmations = 0;
+  page.on("dialog", dialog => { confirmations++; return dialog.accept(); });
+  for (const button of [page.locator('[data-action=shiftStageSchedule][data-value="5"]'), page.locator("#stage-adjustment-cancel"), clear]) {
+    await button.click();
+    assert.deepEqual(await snapshot(), initial);
+    assert.equal(confirmations, 0);
+    assert.match(await page.locator("#stage-adjustment-title").innerText(), /^1日/);
+    assert.match(await page.locator("#shift-from").inputValue(), /day1/);
+  }
+  await page.locator("button[data-action=closeStageAdjustment]").click();
+  for (const kind of Object.keys(personalViews)) {
+    for (const existing of [undefined, "day1"]) {
+      await setModelDay(page, "day1");
+      await fillPersonalDraft(page, kind, "下書き", existing);
+      await setModelDay(page, "day2");
+      await submitPersonal(page);
+      assert.deepEqual(await snapshot(), initial);
+      await checkPersonalDraft(page, "下書き");
+      assert.match(await page.locator("#manual-entry-day").innerText(), /^1日/);
+      await page.getByRole("button", { name: "キャンセル" }).click();
+    }
+  }
+});
 
 test("ステージ一括移動で文字列の分差を数値加算し、書込例外後も再試行できる", async t => {
   const { page, key, open, cards, stage, stored, reload } = await adjustmentPage(t);
@@ -2412,6 +2568,29 @@ test("同キー保護の待機中は取込原文の置換・消失と別タブ�
   assert.equal(await acts.locator(".fa-star").count(), 0);
   await page.reload();
   await acts.last().locator(".fa-star").waitFor();
+});
+
+test("モーダルの保存確認中に日付が変わった場合も調整と個人予定を確定しない", async t => {
+  const { page, stored, release } = await delayedSettingPage(t);
+  const initial = await stored();
+  await page.locator("#schedule-adjust-toggle").click();
+  await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  await shiftStageBy(page, 5);
+  await setModelDay(page, "day2");
+  await release();
+  assert.deepEqual(await stored(), initial);
+  assert.deepEqual(await page.evaluate(async () =>
+    (await import("./js/timetable/model.js")).state.scheduleAdjustments), { acts: {}, stages: {} });
+  await page.locator("button[data-action=closeStageAdjustment]").click();
+  await setModelDay(page, "day1");
+  await fillPersonalDraft(page, "memos", "下書き");
+  await submitPersonal(page);
+  await setModelDay(page, "day2");
+  await release();
+  assert.deepEqual(await stored(), initial);
+  await checkPersonalDraft(page, "下書き");
+  assert.deepEqual(await page.evaluate(async () =>
+    (await import("./js/timetable/model.js")).state.scheduleMemos), []);
 });
 
 test("同キー保護の確認中に日付・モード・対象・入力を戻しても古い操作を適用しない", async t => {
