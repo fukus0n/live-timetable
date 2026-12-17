@@ -3,6 +3,8 @@
 #custom-alert { z-index: 130; }
 #schedule-adjust-toggle[aria-pressed="true"] { background: #fde68a; color: #78350f; }
 .slot-status { font-size: 8px; font-weight: bold; line-height: 1.25; white-space: nowrap; }
+.short-act-card { padding: 1px 2px; }
+.short-act-name { line-height: 11px; }
 html,
 body {
   height: 100%;

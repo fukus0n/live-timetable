@@ -676,6 +676,206 @@ test("出演枠のタッチでキャンセル・枠外解放・短押し・長�
   assert.equal(await card.locator(".fa-star").count(), 2);
 });
 
+async function cardCenter(card) {
+  await card.scrollIntoViewIfNeeded();
+  const { x, y, width, height } = await card.boundingBox();
+  return [x + width / 2, y + height / 2];
+}
+
+async function checkActStart(card, minutesFromAxisStart) {
+  const offset = await card.evaluate(el =>
+    el.getBoundingClientRect().top -
+    document.querySelector("#time-axis > div:nth-child(2)").getBoundingClientRect().top);
+  assert.ok(Math.abs(offset - (minutesFromAxisStart * 2.4 + 2)) < 0.05,
+    `開始位置 ${await card.getAttribute("title")}: ${offset}px`);
+}
+
+async function checkActSeparation(first, second) {
+  const a = await first.boundingBox();
+  const b = await second.boundingBox();
+  assert.ok(a.x + a.width <= b.x || a.y + a.height <= b.y,
+    `矩形が交差: ${await first.getAttribute("title")} / ${await second.getAttribute("title")}`);
+}
+
+test("全体表の短い出演枠は隣接・調整・再読込後も中央で対象を操作できる", async t => {
+  const data = rangeEvent("short-acts", { start: "10:00", end: "23:59" });
+  const acts = [
+    ["one", "1分枠", "10:00", "10:01"],
+    ["after-one", "1分枠の次", "10:01", "10:21"],
+    ["two", "2分枠", "10:25", "10:27"],
+    ["after-two", "2分枠の次", "10:27", "10:40"],
+    ["solo", "単独の1分枠", "10:45", "10:46"],
+    ["adjusted", "短縮する枠", "11:00", "11:20"],
+    ["after-adjusted", "短縮する枠の次", "11:01", "11:21"],
+    ["ordinary", "通常枠", "11:25", "11:45"],
+    ["after-ordinary", "通常枠の次", "11:45", "12:05"],
+    ["overlap", "重複枠", "12:10", "12:30"],
+    ["after-overlap", "重複枠の次", "12:29", "12:49"],
+    ["late", "終端の1分枠", "23:58", "23:59"],
+    ["fifteen", "15分枠", "13:03", "13:18"],
+    ["after-fifteen", "15分枠の次", "13:18", "13:33"],
+  ];
+  data.stages.push({ key: "sub-stage", name: "サブステージ", category: "live" });
+  data.artists = acts.map(([key, name]) => ({ key, name }));
+  data.schedule.day1["main-stage"] = acts.map(([artistKey, , start, end]) => ({ artistKey, start, end }));
+  assert.deepEqual(EventValidation.validate(data), []);
+  const base = await startServer(t, rangeCatalog(data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    serviceWorkers: "block", hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 },
+  });
+  page.setDefaultTimeout(10000);
+  await page.goto(base + "?event=short-acts");
+  await checkTimetable(page, data, 600, 1439);
+
+  const actCard = (name, columns = "stage-columns") => page.locator(`#${columns} [title="${name}"]`);
+  const adjustToggle = page.locator("#schedule-adjust-toggle");
+  const actModal = page.locator("#act-adjustment-modal");
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("gg_fes_acts_short-acts") ?? "{}"));
+  const selections = {};
+  const select = async ([key, name, start], kind) => {
+    const at = await cardCenter(actCard(name));
+    if (kind === "touch") await page.touchscreen.tap(...at);
+    else await page.mouse.click(...at);
+    const id = `day1:main-stage:${key}:${start}`;
+    selections[id] = (selections[id] || 0) + 1;
+    assert.deepEqual(await stored(), selections, `${name}の中央を${kind}で操作`);
+  };
+  for (const act of acts.slice(0, 4)) {
+    await select(act, "mouse");
+    await select(act, "touch");
+  }
+  const [, , , , solo, adjusted, afterAdjusted, ordinary, afterOrdinary, overlap, afterOverlap, late] = acts;
+  for (const [index, minutes] of [[0, 0], [1, 1], [2, 25], [3, 27], [4, 45], [11, 838]]) {
+    await checkActStart(actCard(acts[index][1]), minutes);
+  }
+  for (const [first, second] of [[acts[0], acts[1]], [acts[2], acts[3]], [overlap, afterOverlap]]) {
+    await checkActSeparation(actCard(first[1]), actCard(second[1]));
+    assert.ok((await actCard(first[1]).boundingBox()).x < (await actCard(second[1]).boundingBox()).x);
+  }
+  const fullWidth = (await actCard(solo[1]).boundingBox()).width;
+  for (const [, name] of [ordinary, afterOrdinary, ...acts.slice(-2)]) {
+    assert.equal((await actCard(name).boundingBox()).width, fullWidth);
+  }
+  await select(solo, "mouse");
+  await select(ordinary, "mouse");
+  assert.match(await actCard(ordinary[1]).innerText(), /11:25-11:45/);
+  assert.equal(await actCard(ordinary[1]).locator(".fa-star").count(), 1);
+  await select(late, "touch");
+
+  const shortAdjusted = page.locator(`#stage-columns [title^="${adjusted[1]}"][title*="変更後"]`);
+  const openAdjustment = async (card, name) => {
+    await page.mouse.click(...await cardCenter(card));
+    await actModal.waitFor();
+    assert.equal(await actModal.locator("h2").innerText(), `1日 · メインステージ · ${name}`);
+  };
+  await adjustToggle.click();
+  await openAdjustment(actCard(adjusted[1]), adjusted[1]);
+  await page.locator("#act-adjustment-end").fill("11:01");
+  await actModal.locator("[type=submit]").click();
+  for (const reload of [false, true]) {
+    if (reload) {
+      await page.reload();
+      await shortAdjusted.waitFor();
+      assert.deepEqual(await stored(), selections);
+      await adjustToggle.click();
+    }
+    await checkActStart(shortAdjusted, 60);
+    await checkActSeparation(shortAdjusted, actCard(afterAdjusted[1]));
+    for (const [card, name] of [[shortAdjusted, adjusted[1]], [actCard(afterAdjusted[1]), afterAdjusted[1]]]) {
+      await openAdjustment(card, name);
+      await actModal.getByRole("button", { name: "閉じる", exact: true }).click();
+    }
+  }
+  await adjustToggle.click();
+  await page.mouse.click(...await cardCenter(shortAdjusted));
+  selections["day1:main-stage:adjusted:11:00"] = 1;
+  assert.deepEqual(await stored(), selections);
+  await select(afterAdjusted, "mouse");
+
+  await page.locator("#schedule-mode-my").click();
+  await page.locator("#my-style-grid-btn").click();
+  const myShort = actCard(acts[0][1], "my-stage-columns");
+  const myLong = actCard(ordinary[1], "my-stage-columns");
+  assert.match(await myShort.innerText(), /1分枠/);
+  assert.equal(await myShort.locator(".fa-star").count(), 2);
+  assert.match(await myLong.innerText(), /11:25-11:45/);
+  await myLong.click();
+  selections["day1:main-stage:ordinary:11:25"] = 2;
+  assert.deepEqual(await stored(), selections);
+  await page.locator("#my-style-list-btn").click();
+  const myList = page.locator("#my-schedule-list");
+  await myList.getByText(acts[0][1], { exact: true }).waitFor();
+  await myList.locator('[data-act-id="day1:main-stage:one:10:00"]').click();
+  delete selections["day1:main-stage:one:10:00"];
+  assert.deepEqual(await stored(), selections);
+});
+
+test("全体表の収録5分枠は名前と時刻と中止・変更を枠内に表示する", async t => {
+  const base = await startServer(t, new Map());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: "block", viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(10000);
+  await page.goto(base + "?event=tif-2016");
+  const name = "クロスコラボ+寺嶋由芙";
+  const card = page.locator(`#stage-columns [title^="${name}"]`);
+  await card.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  const checkContent = async (end, status) => {
+    const { clip, contents } = await card.evaluate(el => {
+      const cardRect = el.getBoundingClientRect();
+      const clip = {
+        top: cardRect.top + el.clientTop,
+        left: cardRect.left + el.clientLeft,
+        bottom: cardRect.bottom - el.clientTop,
+        right: cardRect.right - el.clientLeft,
+      };
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const contents = {};
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const range = new Range();
+        range.selectNodeContents(node);
+        contents[node.textContent] = [...range.getClientRects()].map(rect => rect.toJSON());
+      }
+      return { clip, contents };
+    });
+    for (const label of [name, "14:50", end, ...(status ? [status] : [])]) {
+      const rects = contents[label];
+      assert.ok(rects?.length, `${label}の文字領域がある`);
+      for (const rect of rects) {
+        assert.ok(rect.width > 0 && rect.height > 0 &&
+          rect.top >= clip.top && rect.bottom <= clip.bottom &&
+          rect.left >= clip.left && rect.right <= clip.right,
+          `${label}の文字領域 ${JSON.stringify(rect)} が枠 ${JSON.stringify(clip)} に収まる`);
+      }
+    }
+    assert.deepEqual(await card.locator(".slot-status").allTextContents(), status ? [status] : []);
+  };
+  await checkContent("14:55");
+  await page.locator("#schedule-adjust-toggle").click();
+  for (const status of ["中止", undefined]) {
+    await page.mouse.click(...await cardCenter(card));
+    await page.locator("#act-adjustment-cancel").click();
+    await checkContent("14:55", status);
+  }
+  await page.mouse.click(...await cardCenter(card));
+  await page.locator("#act-adjustment-end").fill("14:54");
+  await page.locator("#act-adjustment-modal [type=submit]").click();
+  await checkContent("14:54", "変更");
+  await card.locator("..").getByRole("button", { name: "調整", exact: true }).click();
+  for (const status of ["中止", "変更"]) {
+    await page.locator("#stage-adjustment-cancel").click();
+    await checkContent("14:54", status);
+  }
+  await page.reload();
+  await card.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await checkContent("14:54", "変更");
+});
+
 test("取込の同キーに原文があれば、読めない保存値でも置換を確認する", async t => {
   const { page, base } = await rangePage(t, new Map());
   const key = "test-replace";
