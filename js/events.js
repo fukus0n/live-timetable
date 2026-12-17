@@ -280,7 +280,13 @@ async function updateOfflineStorageStatus(catalog) {
 }
 
 async function checkImportKey(key) {
-  const catalog = await EventLibrary.loadCatalog();
+  let catalog;
+  try {
+    catalog = await EventLibrary.loadCatalog();
+  } catch {
+    showMessage("収録済みイベントとの重複を確認できなかったため、取込を中止しました。時間をおいて、もう一度ファイルを選択してください。", true);
+    return false;
+  }
   if (!catalog.some(item => item.key === key)) return true;
   showMessage("このkeyは収録済みイベントと重複しています。event.keyを別の値に変更してください。", true);
   return false;
