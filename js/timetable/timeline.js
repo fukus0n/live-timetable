@@ -88,7 +88,15 @@ function appendTimelineGridLines(container, totalMinutes, topOffset) {
   }
 }
 
-function createScheduleCardShell(act, stage, level, isMyGrid) {
+const actCardInset = 2;
+// 短い枠でも名前2行と時刻・状態を上下の余白・枠線込みで収める。
+const minGridActHeight = 36;
+
+function scheduleCardHeight(act) {
+  return (act.endMin - act.startMin) * pxPerMinute - 2 * actCardInset;
+}
+
+function createScheduleCardShell(act, stage, level, isMyGrid, height = scheduleCardHeight(act)) {
   const card = document.createElement("div");
   const baseClass =
     "absolute left-1 right-1 p-1 rounded border flex flex-col justify-between transition-all duration-200 cursor-pointer select-none overflow-hidden hover:brightness-95 z-10";
@@ -101,8 +109,8 @@ function createScheduleCardShell(act, stage, level, isMyGrid) {
         : `bg-white ${stage.border} hover:shadow-xs`;
 
   card.className = `${baseClass} ${stateClass}`;
-  card.style.top = `${act.startMin * pxPerMinute + (isMyGrid ? 2 : headerHeight + 2)}px`;
-  card.style.height = `${(act.endMin - act.startMin) * pxPerMinute - 4}px`;
+  card.style.top = `${act.startMin * pxPerMinute + (isMyGrid ? 0 : headerHeight) + actCardInset}px`;
+  card.style.height = `${height}px`;
   const artist = state.artists.get(act.groupId);
   card.title = getActCardTitle(act, artist.name);
   if (act.isCancelled) {
@@ -179,8 +187,7 @@ export function renderGrid() {
   container.innerHTML = "";
   const activeStages = state.stages.filter((s) => state.visibleStageIds.has(s.id));
   const totalMinutes = (state.endHour - state.startHour) * 60;
-  $("timeline-grid").style.height =
-    `${totalMinutes * pxPerMinute + headerHeight}px`;
+  let gridHeight = totalMinutes * pxPerMinute + headerHeight;
 
   const colWidthPercent = 100 / activeStages.length;
 
@@ -241,16 +248,21 @@ export function renderGrid() {
     }
 
     const positions = positionSlots(
-      state.currentSchedules.filter(act => act.stageId === stage.id),
-      act => act.startMin,
-      act => act.endMin,
+      state.currentSchedules.filter(act => act.stageId === stage.id).map(act => ({
+        act,
+        height: Math.max(scheduleCardHeight(act), minGridActHeight),
+      })),
+      ({ act }) => act.startMin,
+      // 実時間の重なりに加えて、最小高で隣にかかる場合も別レーンに並べる。
+      ({ act, height }) => Math.max(act.endMin, act.startMin + height / pxPerMinute),
     );
-    positions.forEach(({ item: act, lane, cluster }) => {
+    positions.forEach(({ item: { act, height }, lane, cluster }) => {
       const duration = act.endMin - act.startMin;
       const level = state.selectedActMap.get(act.id) || 0;
       const name = state.artists.get(act.groupId).name;
 
-      const card = createScheduleCardShell(act, stage, level, false);
+      const card = createScheduleCardShell(act, stage, level, false, height);
+      gridHeight = Math.max(gridHeight, act.startMin * pxPerMinute + headerHeight + height + 2 * actCardInset);
       if (cluster.count > 1) {
         card.style.left = `calc(${100 * lane / cluster.count}% + 1px)`;
         card.style.right = `calc(${100 * (cluster.count - lane - 1) / cluster.count}% + 1px)`;
@@ -272,21 +284,31 @@ export function renderGrid() {
             ? `<i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0"></i>`
             : "";
 
+      const statusStyle = duration < 20 ? "font-sans" : "px-1";
       const statusBadge = act.isCancelled
-        ? `<span class="slot-status rounded bg-slate-500 px-1 text-white">中止</span>`
+        ? `<span class="slot-status rounded bg-slate-500 ${statusStyle} text-white">中止</span>`
         : act.isTimeAdjusted
-          ? `<span class="slot-status rounded bg-amber-100 px-1 text-amber-700">変更</span>`
+          ? `<span class="slot-status rounded bg-amber-100 ${statusStyle} text-amber-700">変更</span>`
           : "";
       if (duration >= 20) {
         card.innerHTML = `<div class="flex items-start justify-between"><span class="text-[8px] font-outfit font-bold ${timeColor}">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span><div class="flex shrink-0">${statusBadge}${starsHtml}</div></div><div class="text-[10px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${act.isCancelled ? "line-through text-slate-500" : textColor}">${name}</div>`;
       } else {
-        card.innerHTML = `<div class="flex items-center justify-between h-full gap-1 min-w-0"><div class="text-[9px] tracking-tight leading-tight ${act.isCancelled ? "line-through text-slate-500" : textColor} flex items-start gap-0.5 min-w-0 flex-1"><div class="flex shrink-0">${act.isCancelled ? "" : starsSmall}</div><span class="line-clamp-2 break-all">${name}</span></div><div class="flex flex-col text-[7.5px] leading-none font-outfit font-bold shrink-0 ${timeColor} text-right"><span>${formatTime(act.sh, act.sm)}</span><span class="mt-0.5">${formatTime(act.eh, act.em)}</span><span class="mt-0.5 font-sans">${statusBadge}</span></div></div>`;
+        card.classList.replace("p-1", "short-act-card");
+        card.innerHTML = `
+          <div class="short-act-name text-[9px] tracking-tight ${act.isCancelled ? "line-through text-slate-500" : textColor} flex items-start gap-0.5 min-w-0">
+            ${!act.isCancelled && starsSmall ? `<div class="flex shrink-0">${starsSmall}</div>` : ""}
+            <span class="line-clamp-2 break-all">${name}</span>
+          </div>
+          <div class="flex items-center justify-between text-[7.5px] leading-none font-outfit font-bold shrink-0 ${timeColor}">
+            <span>${formatTime(act.sh, act.sm)}</span><span>${formatTime(act.eh, act.em)}</span>${statusBadge}
+          </div>`;
       }
       col.appendChild(card);
     });
     container.appendChild(col);
   });
 
+  $("timeline-grid").style.height = `${gridHeight}px`;
   sizeTimelineGrid("timeline-grid", "stage-columns", "current-time-line", "timeline-scroll-container");
 }
 
