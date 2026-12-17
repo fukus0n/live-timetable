@@ -4,6 +4,7 @@ import { offlineStatus, checkedTime } from "./shared/offline.js";
 const builtinList = document.getElementById("builtin-events");
 const importedList = document.getElementById("imported-events");
 const importMessage = document.getElementById("import-message");
+let displayedCatalog;
 
 async function confirmImportedChange(message) {
   if (!window.confirm(message)) return false;
@@ -57,6 +58,12 @@ function makeEventCard(event, { importedRaw = null } = {}) {
     storageStatus.textContent = "オフライン保存状況を確認中…";
   }
   card.appendChild(storageStatus);
+
+  const notice = document.createElement("p");
+  notice.className = "mt-1 text-[11px] font-bold text-amber-700";
+  notice.dataset.settingKey = event.key;
+  notice.hidden = true;
+  card.appendChild(notice);
 
   const actions = document.createElement("div");
   actions.className = "mt-4 flex flex-wrap items-center gap-2";
@@ -126,6 +133,19 @@ function renderImportedEvents() {
     stages: data.stages,
     artists: data.artists,
   }, { importedRaw: raw })));
+  renderSettingNotices();
+}
+
+function renderSettingNotices() {
+  if (displayedCatalog === undefined) return;
+  for (const notice of document.querySelectorAll("[data-setting-key]")) {
+    const key = notice.dataset.settingKey;
+    const status = importedList.contains(notice)
+      ? EventLibrary.importedSettingStatus(key, displayedCatalog)
+      : EventLibrary.builtinSettingStatus(key);
+    notice.textContent = EventLibrary.settingNotices[status];
+    notice.hidden = status === "clear";
+  }
 }
 
 function showMessage(message, isError) {
@@ -137,13 +157,16 @@ async function initializeEventList() {
   renderImportedEvents();
   try {
     const catalog = await EventLibrary.loadCatalog();
+    displayedCatalog = catalog;
     builtinList.replaceChildren();
     catalog.forEach((event) => builtinList.appendChild(makeEventCard(event)));
     updateOfflineStorageStatus(catalog);
   } catch (error) {
+    displayedCatalog = null;
     document.getElementById("offline-storage-summary").textContent = "収録イベントの保存状態を確認できませんでした。";
     builtinList.textContent = error.message || "イベント一覧を読み込めませんでした。";
   }
+  renderSettingNotices();
 }
 
 async function updateOfflineStorageStatus(catalog) {

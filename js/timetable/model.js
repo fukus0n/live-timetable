@@ -26,6 +26,8 @@ export const state = {
 let originalSlots = [];
 let baseStartHour, baseEndHour;
 let savedAdjustmentState;
+let displayedImportRaw;
+let settingOperation = 0;
 // 欠損時の null も記録し、起動時に取得できなかったキー（未登録）と区別する。
 const savedSettingValues = new Map();
 
@@ -57,11 +59,51 @@ export function saveSetting(storageKey, serialized) {
   return true;
 }
 
-export async function confirmSettingChange(message) {
+async function confirmSettingChange(message) {
   if (!window.confirm(message)) return false;
   // 確認中に別タブが保存した値をブラウザーが反映できるよう、次のタスクで照合する。
   await new Promise(resolve => setTimeout(resolve, 0));
   return true;
+}
+
+function showSettingStatus(status) {
+  const notice = $("setting-notice");
+  notice.textContent = EventLibrary.settingNotices[status];
+  notice.hidden = status === "clear";
+}
+
+// 同じ日付・入力・対象に戻っても、開き直す前の操作は適用しない。
+export function cancelPendingSettingChange() {
+  settingOperation++;
+}
+
+export async function runSettingChange(apply, confirmation) {
+  const operation = ++settingOperation;
+  const key = state.activeEventKey;
+  const imported = state.activeEventIsImported;
+  const current = () => operation === settingOperation &&
+    key === state.activeEventKey && imported === state.activeEventIsImported;
+  if (confirmation && (!await confirmSettingChange(confirmation) || !current())) return;
+
+  let status;
+  if (imported) {
+    status = await EventLibrary.checkImportedSettingStatus(key);
+    if (!current()) return;
+    try {
+      if (EventLibrary.getImportedEventRaw(key) !== displayedImportRaw) status = "changed";
+    } catch {
+      status = "unknown";
+    }
+  } else {
+    status = EventLibrary.builtinSettingStatus(key);
+  }
+  showSettingStatus(status);
+  if (status !== "clear") {
+    showToast(EventLibrary.settingNotices[status]);
+    return;
+  }
+  // ここからメモリ更新と saveSetting の設定原文照合・書込まで同期で実行する。
+  apply();
 }
 
 export function stageAdjustmentKey(dayKey, stageId) {
@@ -173,9 +215,10 @@ async function loadSelectedEvent() {
     catalogError = error;
   }
   const builtin = catalog?.find(item => item.key === requested);
-  const imported = requested && !builtin
-    ? EventLibrary.getImportedEvent(requested, { forDisplay: true })
+  const record = requested && !builtin
+    ? EventLibrary.readImportedEvent(requested, { forDisplay: true })
     : null;
+  const imported = record?.data;
   if (!catalog && !imported) throw catalogError;
   const selectedEvent = builtin ?? imported?.event ?? catalog[0];
   state.activeEventKey = selectedEvent.key;
@@ -195,6 +238,10 @@ async function loadSelectedEvent() {
   if (errors.length) throw new Error(errors[0]);
   if (festivalData.event.key !== selectedEvent.key)
     throw new Error("イベント一覧のkeyとJSON内のevent.keyが一致しません。");
+  displayedImportRaw = record?.raw;
+  showSettingStatus(imported
+    ? EventLibrary.importedSettingStatus(selectedEvent.key, catalog)
+    : EventLibrary.builtinSettingStatus(selectedEvent.key));
   return festivalData;
 }
 

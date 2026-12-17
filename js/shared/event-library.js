@@ -17,7 +17,7 @@ export function getImportedEvents() {
       const storageKey = localStorage.key(index);
       if (!storageKey?.startsWith(STORAGE_PREFIX)) continue;
       const record = readImportedEvent(storageKey.slice(STORAGE_PREFIX.length));
-      if (record) events.push(record);
+      if (record?.data) events.push(record);
     }
   } catch {}
   return events;
@@ -33,9 +33,11 @@ export function getImportedEventRaw(key) {
   return localStorage.getItem(STORAGE_PREFIX + key);
 }
 
-function readImportedEvent(key, { forDisplay = false } = {}) {
+// 欠損は正常な読取結果。取得や検証に失敗した場合だけ null を返す。
+export function readImportedEvent(key, { forDisplay = false } = {}) {
   try {
     const raw = getImportedEventRaw(key);
+    if (raw === null) return { raw, data: null };
     const data = JSON.parse(raw);
     // 旧版で取り込めた3値は表示時だけ既定範囲を使い、書き出しには元の値を残す。
     const displayData = hasLegacyTimeRange(data)
@@ -51,6 +53,32 @@ function readImportedEvent(key, { forDisplay = false } = {}) {
 export function getImportedEvent(key, options) {
   return readImportedEvent(key, options)?.data ?? null;
 }
+
+export function builtinSettingStatus(key) {
+  const record = readImportedEvent(key);
+  if (!record) return "unknown";
+  return record.data ? "conflict" : "clear";
+}
+
+export function importedSettingStatus(key, catalog) {
+  if (!catalog) return "unknown";
+  return catalog.some(item => item.key === key) ? "conflict" : "clear";
+}
+
+export async function checkImportedSettingStatus(key) {
+  try {
+    return importedSettingStatus(key, await loadCatalog());
+  } catch {
+    return "unknown";
+  }
+}
+
+export const settingNotices = {
+  clear: "",
+  conflict: "収録と取込のキーが重複しています。開くときは収録を優先し、個人設定の変更・削除を止めています。取込JSONはイベント一覧から書き出せます。",
+  unknown: "収録と取込の重複を確認できないため、個人設定の変更・削除を止めています。復旧後に再読み込みしてください。",
+  changed: "取込データが変更または削除されたため、個人設定を変更できません。再読み込みしてください。",
+};
 
 export function saveImportedEvent(data) {
   localStorage.setItem(STORAGE_PREFIX + data.event.key, JSON.stringify(data));

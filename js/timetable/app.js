@@ -1,5 +1,5 @@
 import { $, showToast, dismissAlert } from "./ui.js";
-import { state, initData } from "./model.js";
+import { state, initData, cancelPendingSettingChange } from "./model.js";
 import {
   closeActAdjustment,
   saveActAdjustment,
@@ -81,6 +81,7 @@ function bindControls() {
   }
   for (const body of document.querySelectorAll("[data-dialog-body]")) {
     body.addEventListener("click", event => event.stopPropagation());
+    body.addEventListener("input", cancelPendingSettingChange);
   }
   $("time-slider").addEventListener("input", event => onSliderInput(event.target.value));
   $("artist-search").addEventListener("input", event => onArtistSearch(event.target.value));
@@ -161,6 +162,7 @@ function initDaySwitcher() {
 
 function switchDay(dayKey) {
   if (!state.schedulesByDay[dayKey]) return;
+  cancelPendingSettingChange();
   state.currentDay = dayKey;
   state.eventDays.forEach((day) => {
     const button = $(`day-${day.key}-btn`);
@@ -196,6 +198,7 @@ function toggleScheduleAdjustMode() {
 }
 
 function setAdjustMode(enabled) {
+  cancelPendingSettingChange();
   state.isScheduleAdjustMode = enabled;
   const button = $("schedule-adjust-toggle");
   button.textContent = state.isScheduleAdjustMode ? "調整終了" : "調整";
@@ -223,6 +226,7 @@ function updateNavigation() {
 }
 
 function changeMyStyleView(style) {
+  cancelPendingSettingChange();
   state.myScheduleStyle = style;
   const isList = style === "list";
   $("my-style-list-btn").className =

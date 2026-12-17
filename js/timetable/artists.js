@@ -1,10 +1,11 @@
 import { $, escapeHtml, formatTime, getStageIcon } from "./ui.js";
-import { state } from "./model.js";
+import { state, cancelPendingSettingChange } from "./model.js";
 import { toggleActSelect } from "./selection.js";
 
 let artistSearchQuery = "";
 
 export function showArtistDetailModal(groupId) {
+  cancelPendingSettingChange();
   const artist = state.artists.get(groupId);
   const name = artist.name;
   $("modal-artist-name").innerText = artist.note
@@ -20,6 +21,7 @@ export function showArtistDetailModal(groupId) {
 }
 
 export function closeArtistDetailModal() {
+  cancelPendingSettingChange();
   const modal = $("artist-detail-modal");
   modal.firstElementChild.classList.remove("scale-100");
   modal.firstElementChild.classList.add("scale-95");
@@ -50,10 +52,7 @@ function renderModalScheduleList(groupId) {
     const isOtherDay = act.dayKey !== state.currentDay;
     const item = document.createElement("div");
     item.className = `p-3 rounded-xl border flex items-center justify-between gap-3 transition-all cursor-pointer ${level > 0 ? "bg-amber-50 border-amber-300" : "bg-slate-50 border-slate-100 hover:bg-slate-100/80"} ${isOtherDay ? "opacity-60 grayscale" : ""}`;
-    item.onclick = () => {
-      toggleActSelect(act.id);
-      renderModalScheduleList(groupId);
-    };
+    item.onclick = () => toggleActSelect(act.id, () => renderModalScheduleList(groupId));
 
     const icon = getStageIcon(stage.category);
     const stars =

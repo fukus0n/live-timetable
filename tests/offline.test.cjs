@@ -230,7 +230,8 @@ async function rangePage(t, overrides, serviceWorkers = "block", cacheControl) {
   const base = await startServer(t, overrides, cacheControl);
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ serviceWorkers });
+  const context = await browser.newContext({ serviceWorkers });
+  const page = await context.newPage();
   page.setDefaultTimeout(10000);
   await page.goto(base + "events.html");
   return { page, base };
@@ -324,6 +325,7 @@ test("旧 timeRange は元のJSONを書き出し、表示だけ既定範囲に�
     await card.getByText("タイテを開く").click();
     await checkTimetable(page, original);
     await page.locator("#stage-columns .cursor-pointer").first().click();
+    await page.locator("#stage-columns .fa-star").waitFor();
     const url = base + "index.html?event=" + key;
     await page.goto(url);
     await checkTimetable(page, original);
@@ -1022,6 +1024,7 @@ for (const offline of [true, false]) {
     await link.click();
     await checkTimetable(page, data);
     await page.locator("#stage-columns .cursor-pointer").first().click();
+    await page.locator("#stage-columns .fa-star").waitFor();
     const saved = () => page.evaluate(() => [
       localStorage.getItem("morimori.custom-event.my-test"), localStorage.getItem("gg_fes_acts_my-test"),
     ]);
@@ -1039,6 +1042,10 @@ for (const offline of [true, false]) {
       if (response) await page.route("**/data/event-catalog.json", route => route.fulfill(response));
       await page.goto(base + "events.html");
       await page.locator("#offline-storage-summary").filter({ hasText: "保存状態を確認できませんでした" }).waitFor();
+      assert.match(await page.locator("#imported-events").innerText(), /重複を確認でき.*個人設定.*復旧/);
+      const download = page.waitForEvent("download");
+      await page.getByText("JSONを書き出す", { exact: true }).click();
+      assert.deepEqual(JSON.parse(fs.readFileSync(await (await download).path())), data);
       await link.click();
       for (const reload of [false, true]) {
         if (reload) await page.reload();
@@ -1048,9 +1055,18 @@ for (const offline of [true, false]) {
         assert.equal(imported, true);
         assert.equal(await page.locator("#stage-columns .fa-star").count(), 1);
         assert.equal(await page.locator("#check-event-updates").evaluate(button => button.hidden), true);
+        assert.match(await page.locator("#setting-notice").innerText(), /重複を確認でき.*個人設定.*復旧/);
+        await page.locator("#stage-columns .cursor-pointer").first().click();
+        await page.locator("#alert-text").filter({ hasText: /確認でき.*個人設定/ }).waitFor();
+        assert.equal(await page.locator("#stage-columns .fa-star").count(), 1);
         assert.deepEqual(await saved(), before);
       }
       if (response) await page.unroute("**/data/event-catalog.json");
+    }
+    if (!offline) {
+      await page.locator("#stage-columns .cursor-pointer").first().click();
+      await page.locator("#stage-columns .fa-star").nth(1).waitFor();
+      assert.equal(await page.locator("#setting-notice").isVisible(), false);
     }
   });
 }
@@ -1863,4 +1879,338 @@ test("版27からの更新失敗時は旧一覧を維持し、再試行後は取
   await page.locator("#tab-memos").click();
   await page.locator("#schedule-memo-list").getByText("旧メモ", { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), saved);
+});
+
+const collisionNotice = /収録.*優先.*個人設定.*イベント一覧.*書き出/;
+const collisionAction = /重複.*個人設定/;
+
+test("同キー保護は両カードと実際に選んだ収録に表示し、旧取込の書き出しとJSON単独削除を保つ", async t => {
+  const builtin = rangeEvent("first", null);
+  const original = rangeEvent("first", false);
+  original.event.name = "旧取込";
+  const { page, base } = await rangePage(t, rangeCatalog(builtin, rangeEvent("other", null)));
+  const stored = { "morimori.custom-event.first": JSON.stringify(original), gg_fes_acts_first: '{ "day1:main-stage:artist-a:10:00": 2 }' };
+  await page.evaluate(values => { Object.assign(localStorage, values); }, stored);
+  await page.reload();
+  const first = page.locator("#builtin-events article").first();
+  const imported = page.locator("#imported-events article");
+  await first.waitFor();
+  for (const card of [first, imported]) assert.match(await card.textContent(), collisionNotice);
+  assert.doesNotMatch(await page.locator("#builtin-events article").last().textContent(), collisionNotice);
+  const download = page.waitForEvent("download");
+  await imported.getByText("JSONを書き出す").click();
+  assert.deepEqual(JSON.parse(fs.readFileSync(await (await download).path())), original);
+  assert.match(await page.locator("#import-message").textContent(), /event.timeRange.*null/);
+
+  for (const query of ["?event=first", "?event=first&source=imported", "", "?event=unknown"]) {
+    await page.goto(base + query);
+    await checkTimetable(page, builtin);
+    assert.match(await page.locator("#setting-notice").innerText(), collisionNotice);
+    const act = page.locator("#stage-columns .cursor-pointer").first();
+    await act.click();
+    assert.equal(await act.locator(".fa-star").count(), 2);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), stored);
+  }
+  await page.goto(base + "?event=other");
+  await page.locator("#stage-columns .cursor-pointer").first().click();
+  stored.gg_fes_acts_other = '{"day1:main-stage:artist-a:10:00":1}';
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), stored);
+  await page.goto(base + "events.html");
+  await first.waitFor();
+  page.once("dialog", dialog => dialog.accept());
+  await imported.getByText("取込JSONを削除").click();
+  await page.locator("#import-message").filter({ hasText: "削除しました" }).waitFor();
+  assert.doesNotMatch(await first.textContent(), collisionNotice);
+  delete stored["morimori.custom-event.first"];
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), stored);
+});
+
+test("同キー保護は収録表示後の取込・取得不能を通信なしで再確認し、解消後は保存できる", async t => {
+  const data = rangeEvent("tabs");
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const other = await page.context().newPage();
+  await other.goto(base + "events.html");
+  await page.goto(base);
+  await checkTimetable(page, data);
+  let requests = 0;
+  page.on("request", request => { if (request.url().endsWith("event-catalog.json")) requests++; });
+  const act = page.locator("#stage-columns .cursor-pointer").first();
+  const key = "morimori.custom-event.tabs";
+  const write = raw => other.evaluate(([k, value]) => {
+    if (value === null) localStorage.removeItem(k);
+    else localStorage.setItem(k, value);
+  }, [key, raw]);
+  for (const raw of [JSON.stringify(data), "{", JSON.stringify(rangeEvent("other")), JSON.stringify(rangeEvent("tabs", true)), null]) {
+    await write(raw);
+    if (raw === null) {
+      await page.evaluate(key => {
+        const get = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (name) {
+          if (name !== key) return get.call(this, name);
+          Storage.prototype.getItem = get;
+          throw new DOMException("test", "SecurityError");
+        };
+      }, key);
+    }
+    await act.click();
+    assert.equal(await page.evaluate(() => localStorage.getItem("gg_fes_acts_tabs")), null);
+    assert.match(await page.locator("#alert-text").innerText(), raw === JSON.stringify(data) ? collisionAction : /確認でき.*個人設定/);
+    assert.equal(await other.evaluate(k => localStorage.getItem(k), key), raw);
+  }
+  await act.click();
+  assert.equal(await act.locator(".fa-star").count(), 1);
+  assert.equal(await page.locator("#setting-notice").isVisible(), false);
+  assert.equal(requests, 0);
+});
+
+test("同キー保護は取込表示後に収録された場合も4設定を守り、入力と調整を維持する", async t => {
+  const { original, originalRaw, seed, checkStorage } = importedRemovalFixture();
+  const overrides = rangeCatalog(rangeEvent("first"));
+  const { page, base } = await rangePage(t, overrides);
+  await seed(page);
+  await page.goto(base + "?event=" + original.event.key);
+  await checkTimetable(page, original);
+  for (const [path, body] of rangeCatalog(original)) overrides.set(path, body);
+  const denied = async action => {
+    await page.locator("#alert-text").evaluate(el => { el.textContent = ""; });
+    await action();
+    await page.locator("#alert-text").filter({ hasText: collisionAction }).waitFor();
+    await checkStorage(page, originalRaw);
+  };
+  const act = page.locator("#stage-columns .cursor-pointer").first();
+  await denied(() => act.click());
+  assert.match(await page.locator("#setting-notice").innerText(), collisionNotice);
+  assert.equal(await act.locator(".fa-star").count(), 1);
+  await page.locator("#schedule-adjust-toggle").click();
+  await act.click();
+  await page.locator("#act-adjustment-start").fill("10:10");
+  for (const button of ['#act-adjustment-modal [type="submit"]', "#act-adjustment-cancel", '[data-action="clearActAdjustment"]']) {
+    await denied(() => page.locator(button).click());
+    assert.equal(await page.locator("#act-adjustment-start").inputValue(), "10:10");
+  }
+  await page.locator('button[data-action="closeActAdjustment"]').click();
+  await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  await denied(() => shiftStageBy(page, 5));
+  await denied(() => page.locator("#stage-adjustment-cancel").click());
+  page.on("dialog", dialog => dialog.accept());
+  await denied(() => page.locator('[data-action="clearStageAdjustments"]').click());
+  assert.deepEqual(await page.evaluate(async () =>
+    (await import("./js/timetable/model.js")).state.scheduleAdjustments),
+    { acts: { [firstAdjustment]: { startOffset: 5 } }, stages: {} });
+  await page.locator('button[data-action="closeStageAdjustment"]').click();
+  for (const [kind, name] of [["manual", "手入力の予定"], ["memos", "保存したメモ"]]) {
+    for (const existing of [null, name]) {
+      await fillPersonalDraft(page, kind, "変更中", existing);
+      await denied(() => submitPersonal(page));
+      if (existing) await denied(() => page.locator("#manual-entry-delete").click());
+      await checkPersonalDraft(page, "変更中");
+      await page.getByRole("button", { name: "キャンセル" }).click();
+    }
+  }
+  await page.reload();
+  await checkTimetable(page, original);
+  assert.match(await act.textContent(), /10:05-10:25/);
+  await checkStorage(page, originalRaw);
+});
+
+async function delayedSettingPage(t) {
+  const data = rangeEvent("pending");
+  const slots = data.schedule.day1["main-stage"];
+  slots.push({ ...slots[0], start: "11:00", end: "11:25" });
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day2 = data.schedule.day1;
+  const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("builtin")));
+  const other = await page.context().newPage();
+  const raw = JSON.stringify(data, null, 2);
+  const setImport = value => other.evaluate(value => {
+    if (value === null) localStorage.removeItem("morimori.custom-event.pending");
+    else localStorage.setItem("morimori.custom-event.pending", value);
+  }, value);
+  await other.goto(base + "events.html");
+  await setImport(raw);
+  for (const tab of [page, other]) {
+    await tab.goto(base + "?event=pending");
+    await checkTimetable(tab, data);
+  }
+  // JSON応答を操作ごとに保留し、解放順と別タブの先行保存を制御する。
+  await page.evaluate(() => {
+    window.pending = [];
+    const fetch = window.fetch;
+    window.fetch = (url, options) => {
+      if (!String(url).endsWith("event-catalog.json")) return fetch(url, options);
+      return Promise.resolve({ ok: true, json: () => new Promise(resolve => pending.push(resolve)) });
+    };
+  });
+  const release = async (index = 0, conflict = false) => {
+    await page.waitForFunction(i => pending.length > i, index);
+    await page.evaluate(([i, catalog]) => pending.splice(i, 1)[0](catalog), [
+      index, JSON.parse(rangeCatalog(rangeEvent(conflict ? "pending" : "builtin")).get("data/event-catalog.json")),
+    ]);
+  };
+  const stored = () => other.evaluate(() => ({ ...localStorage }));
+  const acts = page.locator("#stage-columns .cursor-pointer");
+  return { page, other, acts, raw, setImport, stored, release };
+}
+
+test("同キー保護の待機中は取込原文の置換・消失と別タブの先行保存を見逃さない", async t => {
+  const { page, other, acts, raw, setImport, stored, release } = await delayedSettingPage(t);
+  for (const value of [raw + " ", null]) {
+    await acts.first().click();
+    await setImport(value);
+    await release();
+    assert.match(await page.locator("#alert-text").innerText(), /取込データ.*変更.*削除.*再読み込み/);
+    assert.deepEqual(await stored(), value ? { "morimori.custom-event.pending": value } : {});
+    await setImport(raw);
+  }
+  await acts.first().click();
+  await other.locator("#stage-columns .cursor-pointer").last().click();
+  await other.locator("#stage-columns .fa-star").waitFor();
+  const saved = await stored();
+  await release();
+  assert.match(await page.locator("#alert-text").innerText(), /別のタブ.*再読み込み/);
+  assert.deepEqual(await stored(), saved);
+  assert.equal(await acts.locator(".fa-star").count(), 0);
+  await page.reload();
+  await acts.last().locator(".fa-star").waitFor();
+});
+
+test("同キー保護の確認中に日付・モード・対象・入力を戻しても古い操作を適用しない", async t => {
+  const { page, acts, stored, release } = await delayedSettingPage(t);
+  const initial = await stored();
+  const discard = async change => {
+    await change();
+    await release();
+    assert.deepEqual(await stored(), initial);
+  };
+  await acts.first().click();
+  await discard(async () => {
+    await page.locator("#day-day2-btn").click();
+    await page.locator("#day-day1-btn").click();
+  });
+  const adjust = page.locator("#schedule-adjust-toggle");
+  await acts.first().click();
+  await discard(async () => { await adjust.click(); await adjust.click(); });
+  await adjust.click();
+  await acts.first().click();
+  await page.locator("#act-adjustment-cancel").click();
+  await discard(async () => {
+    await page.locator('button[data-action="closeActAdjustment"]').click();
+    await acts.last().click();
+  });
+  assert.equal(await page.locator("#act-adjustment-start").inputValue(), "11:00");
+  await page.locator('button[data-action="closeActAdjustment"]').click();
+  await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  await shiftStageBy(page, 5);
+  await discard(async () => {
+    await page.locator("#shift-to").selectOption({ index: 0 });
+    await page.locator("#shift-to").selectOption({ index: 1 });
+  });
+  assert.deepEqual(await page.evaluate(async () =>
+    (await import("./js/timetable/model.js")).state.scheduleAdjustments), { acts: {}, stages: {} });
+  await page.locator('button[data-action="closeStageAdjustment"]').click();
+  await fillPersonalDraft(page, "memos", "初稿");
+  await submitPersonal(page);
+  await discard(() => page.locator("#manual-entry-name").fill("改稿"));
+  await checkPersonalDraft(page, "改稿");
+  await submitPersonal(page);
+  await discard(async () => {
+    await page.getByRole("button", { name: "キャンセル" }).click();
+    await fillPersonalDraft(page, "memos", "改稿");
+  });
+  await checkPersonalDraft(page, "改稿");
+  await submitPersonal(page);
+  await submitPersonal(page);
+  await release(1);
+  await page.locator("#schedule-memo-list").getByText("改稿").waitFor();
+  const saved = await stored();
+  await release(0, true);
+  assert.equal(JSON.parse(saved.morimori_memos_pending).length, 1);
+  assert.equal(await page.locator("#setting-notice").isVisible(), false);
+  assert.deepEqual(await stored(), saved);
+});
+
+test("同キー保護は応答逆転で旧操作を破棄し、出演者詳細の★を保存成功時だけ更新する", async t => {
+  const { page, acts, stored, release } = await delayedSettingPage(t);
+  await acts.first().click();
+  await acts.last().click();
+  await release(1);
+  await acts.last().locator(".fa-star").waitFor();
+  const saved = await stored();
+  await release();
+  assert.deepEqual(await stored(), saved);
+  assert.equal(await acts.first().locator(".fa-star").count(), 0);
+  await page.locator("#tab-list").click();
+  await page.locator("#artist-directory").getByText("出演者名", { exact: true }).first().click();
+  const item = page.locator("#modal-schedule-list > div").first();
+  await item.click();
+  await release();
+  await item.locator(".fa-star").waitFor();
+  const both = await stored();
+  assert.equal(Object.keys(JSON.parse(both.gg_fes_acts_pending)).length, 2);
+  await item.click();
+  await release(0, true);
+  assert.match(await page.locator("#alert-text").innerText(), collisionAction);
+  assert.equal(await item.locator(".fa-star").count(), 1);
+  assert.deepEqual(await stored(), both);
+});
+
+test("同キー保護はオフラインの有効カタログと別タブの収録更新を反映し、重複解消後に再試行できる", async t => {
+  const first = rangeEvent("first");
+  const data = rangeEvent("custom");
+  const overrides = rangeCatalog(first);
+  const { page, base } = await rangePage(t, overrides, "allow");
+  await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
+  await importEvent(page, data);
+  await page.locator("#imported-events a").click();
+  await checkTimetable(page, data);
+  const other = await page.context().newPage();
+  await other.goto(base + "?event=first");
+  await checkTimetable(other, first);
+  const update = async events => {
+    for (const [path, body] of rangeCatalog(...events)) overrides.set(path, body);
+    await page.context().setOffline(false);
+    await other.locator("#check-event-updates").click();
+    await other.locator("#event-update-result").filter({ hasText: /最新です|保存しました/ }).waitFor();
+    await page.context().setOffline(true);
+  };
+  await page.context().setOffline(true);
+  const act = page.locator("#stage-columns .cursor-pointer").first();
+  await act.click();
+  await act.locator(".fa-star").waitFor();
+  const saved = await page.evaluate(() => ({ ...localStorage }));
+  await update([first, data]);
+  await act.click();
+  await page.locator("#alert-text").filter({ hasText: collisionAction }).waitFor();
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), saved);
+  await update([first]);
+  await act.click();
+  await act.locator(".fa-star").nth(1).waitFor();
+  assert.equal(await page.locator("#setting-notice").isVisible(), false);
+  await page.reload();
+  await checkTimetable(page, data);
+  assert.equal(await act.locator(".fa-star").count(), 2);
+});
+
+test("同キー保護中は未作成の4設定を追加せず、ステージの解除を取り消しても変更しない", async t => {
+  const data = rangeEvent("conflict");
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const initial = { "morimori.custom-event.conflict": JSON.stringify(data) };
+  await page.evaluate(values => { Object.assign(localStorage, values); }, initial);
+  await page.goto(base);
+  await checkTimetable(page, data);
+  await page.locator("#stage-columns .cursor-pointer").first().click();
+  await page.locator("#schedule-adjust-toggle").click();
+  await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  await page.locator("#stage-adjustment-cancel").click();
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.locator('[data-action="clearStageAdjustments"]').click();
+  assert.match(await page.locator("#stage-adjustment-summary").textContent(), /開催予定.*時刻変更 0/);
+  await page.locator('button[data-action="closeStageAdjustment"]').click();
+  for (const kind of ["manual", "memos"]) {
+    await fillPersonalDraft(page, kind, "追加予定");
+    await submitPersonal(page);
+    await checkPersonalDraft(page, "追加予定");
+    await page.getByRole("button", { name: "キャンセル" }).click();
+  }
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), initial);
 });
