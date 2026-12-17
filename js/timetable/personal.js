@@ -1,5 +1,5 @@
 import { pxPerMinute, headerHeight, $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender } from "./ui.js";
-import { state, canSaveSetting, saveSetting, confirmSettingChange } from "./model.js";
+import { state, canSaveSetting, saveSetting, runSettingChange, cancelPendingSettingChange } from "./model.js";
 
 let editingManualEntryId = null;
 let currentPersonalEntryMode = "column";
@@ -53,6 +53,7 @@ function openPersonalEntryForm(mode, entryId) {
   const entry = isEditing ? findEditablePersonalEntry(mode, entryId) : null;
   if (isEditing && !entry) return;
 
+  cancelPendingSettingChange();
   currentPersonalEntryMode = mode;
   editingManualEntryId = entry?.id ?? null;
   const label = mode === "memo" ? "予定メモ" : "手入力の予定";
@@ -87,6 +88,7 @@ function openPersonalEntryForm(mode, entryId) {
 }
 
 export function closeManualEntryForm() {
+  cancelPendingSettingChange();
   $("manual-entry-modal").classList.add("hidden");
   editingManualEntryId = null;
   currentPersonalEntryMode = "column";
@@ -111,6 +113,11 @@ export function saveManualEntry(event) {
     return;
   }
 
+  const note = $("manual-entry-note").value.trim();
+  return runSettingChange(() => savePersonalEntry({ name, start, end, note }));
+}
+
+function savePersonalEntry(values) {
   const mode = currentPersonalEntryMode;
   const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
   const wasEditing = editingManualEntryId !== null;
@@ -120,10 +127,7 @@ export function saveManualEntry(event) {
   const entry = {
     id: editingManualEntryId ?? (window.crypto?.randomUUID?.() ?? `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`),
     dayKey: state.currentDay,
-    name,
-    start,
-    end,
-    note: $("manual-entry-note").value.trim(),
+    ...values,
   };
   const nextEntries = editedEntry
     ? sourceEntries.map((item) => item === editedEntry ? entry : item)
@@ -143,13 +147,16 @@ export function saveManualEntry(event) {
   showToast(wasEditing ? `${label}を更新しました` : `${label}を追加しました`);
 }
 
-export async function deleteManualEntry() {
+export function deleteManualEntry() {
   if (editingManualEntryId === null) return;
   const mode = currentPersonalEntryMode;
   const entryId = editingManualEntryId;
   const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
   if (!findEditablePersonalEntry(mode, entryId) || !canSaveSetting(storageKey)) return;
-  if (!await confirmSettingChange("この予定を削除しますか？")) return;
+  return runSettingChange(() => removePersonalEntry(mode, entryId, storageKey), "この予定を削除しますか？");
+}
+
+function removePersonalEntry(mode, entryId, storageKey) {
   if (currentPersonalEntryMode !== mode || editingManualEntryId !== entryId) return;
   const entry = findEditablePersonalEntry(mode, entryId);
   if (!entry) return;
