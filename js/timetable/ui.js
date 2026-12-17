@@ -3,6 +3,39 @@ export const headerHeight = 22;
 
 export const $ = (id) => document.getElementById(id);
 
+let modalOpener;
+
+// 背面を無効にする前に始まった長押しで、別のモーダルを重ねない。
+export function isModalOpen() {
+  return Boolean(modalOpener);
+}
+
+function setBackgroundInert(inert) {
+  for (const element of document.querySelectorAll("body > header, body > nav, #schedule-mode-switcher, body > main")) {
+    element.inert = inert;
+  }
+}
+
+export function showModal(modal, initialFocus) {
+  modalOpener = document.activeElement || document.body;
+  setBackgroundInert(true);
+  modal.classList.remove("hidden");
+  initialFocus.focus();
+}
+
+export function hideModal(modal, fallback) {
+  modal.classList.add("hidden");
+  setBackgroundInert(false);
+  const opener = modalOpener;
+  modalOpener = null;
+  // 保存成功で起点のカードやボタンが作り直される場合は、再描画後に固定の操作へ戻す。
+  queueMicrotask(() => {
+    if (modalOpener) return;
+    if (opener && opener !== document.body) opener.focus();
+    if (opener === document.body || document.activeElement !== opener) fallback.focus();
+  });
+}
+
 export function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",

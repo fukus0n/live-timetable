@@ -77,6 +77,12 @@ export function cancelPendingSettingChange() {
   settingOperation++;
 }
 
+export function checkEditingDay(dayKey) {
+  if (dayKey === state.currentDay) return true;
+  showToast("日付が変わったため保存を中止しました。目的の日付で開き直してください。");
+  return false;
+}
+
 export async function runSettingChange(apply, confirmation) {
   const operation = ++settingOperation;
   const key = state.activeEventKey;

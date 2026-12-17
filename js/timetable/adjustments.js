@@ -1,8 +1,8 @@
-import { $, formatTime, timeToMinutes, minutesToTime, showToast } from "./ui.js";
-import { state, stageAdjustmentKey, getStageAdjustment, saveScheduleAdjustments, rebuildSchedule, runSettingChange, cancelPendingSettingChange } from "./model.js";
+import { $, formatTime, timeToMinutes, minutesToTime, showToast, showModal, hideModal, isModalOpen } from "./ui.js";
+import { state, stageAdjustmentKey, getStageAdjustment, saveScheduleAdjustments, rebuildSchedule, runSettingChange, cancelPendingSettingChange, checkEditingDay } from "./model.js";
 
 let editingAdjustmentAct = null;
-let editingAdjustmentStageId = null;
+let editingStage = null;
 
 function refreshAdjustedSchedule() {
   rebuildSchedule();
@@ -10,6 +10,7 @@ function refreshAdjustedSchedule() {
 }
 
 export function openActAdjustment(actId) {
+  if (isModalOpen()) return;
   const act = state.actsById.get(actId);
   if (!act) return;
   cancelPendingSettingChange();
@@ -26,12 +27,12 @@ export function openActAdjustment(actId) {
   cancelButton.textContent = adjustment.cancelled ? "中止を取り消す" : "この出演枠を中止";
   cancelButton.disabled = act.cancelledByStage;
   cancelButton.title = act.cancelledByStage ? "ステージ全体が中止されています" : "";
-  $("act-adjustment-modal").classList.remove("hidden");
+  showModal($("act-adjustment-modal"), $("act-adjustment-start"));
 }
 
 export function closeActAdjustment() {
   cancelPendingSettingChange();
-  $("act-adjustment-modal").classList.add("hidden");
+  hideModal($("act-adjustment-modal"), $("schedule-adjust-toggle"));
   editingAdjustmentAct = null;
 }
 
@@ -86,10 +87,12 @@ function changeActAdjustment(act, adjustment, message) {
 }
 
 export function openStageAdjustment(stageId) {
+  if (isModalOpen()) return;
   cancelPendingSettingChange();
-  editingAdjustmentStageId = stageId;
+  const dayKey = state.currentDay;
+  editingStage = { dayKey, stageId };
   const stage = state.stages[stageId];
-  $("stage-adjustment-title").textContent = `${state.eventDays.find((day) => day.key === state.currentDay)?.date.day || ""}日 · ${stage?.name || ""}`;
+  $("stage-adjustment-title").textContent = `${state.eventDays.find((day) => day.key === dayKey)?.date.day || ""}日 · ${stage?.name || ""}`;
   const acts = stageSlots();
   for (const select of [$("shift-from"), $("shift-to")]) {
     select.replaceChildren();
@@ -100,23 +103,24 @@ export function openStageAdjustment(stageId) {
   }
   $("shift-to").selectedIndex = acts.length - 1;
   updateStageAdjustmentSummary();
-  $("stage-adjustment-modal").classList.remove("hidden");
+  showModal($("stage-adjustment-modal"), $("shift-from"));
 }
 
 export function closeStageAdjustment() {
   cancelPendingSettingChange();
-  $("stage-adjustment-modal").classList.add("hidden");
-  editingAdjustmentStageId = null;
+  hideModal($("stage-adjustment-modal"), $("schedule-adjust-toggle"));
+  editingStage = null;
 }
 
 function stageSlots() {
-  return state.currentSchedules.filter(a => a.stageId === editingAdjustmentStageId)
+  const { dayKey, stageId } = editingStage;
+  return state.schedulesByDay[dayKey].filter(a => a.stageId === stageId)
     .sort((a, b) => a.originalStartMinute - b.originalStartMinute);
 }
 
 function updateStageAdjustmentSummary() {
-  if (editingAdjustmentStageId === null) return;
-  const adjustment = getStageAdjustment(state.currentDay, editingAdjustmentStageId);
+  if (!editingStage) return;
+  const adjustment = getStageAdjustment(editingStage.dayKey, editingStage.stageId);
   const slots = stageSlots();
   const changed = slots.filter(a => a.isTimeAdjusted).length;
   $("stage-adjustment-summary").textContent =
@@ -126,7 +130,7 @@ function updateStageAdjustmentSummary() {
 }
 
 export function shiftStageSchedule(delta) {
-  if (editingAdjustmentStageId === null) return;
+  if (!editingStage) return;
   const acts = stageSlots().slice($("shift-from").selectedIndex, $("shift-to").selectedIndex + 1);
   if (!acts.length) {
     showToast("対象の出演枠を当初の出演順で選んでください。");
@@ -163,9 +167,10 @@ export function shiftStageSchedule(delta) {
 }
 
 export function toggleStageCancellation() {
-  if (editingAdjustmentStageId === null) return;
-  const key = stageAdjustmentKey(state.currentDay, editingAdjustmentStageId);
-  const adjustment = getStageAdjustment(state.currentDay, editingAdjustmentStageId);
+  if (!editingStage) return;
+  const { dayKey, stageId } = editingStage;
+  const key = stageAdjustmentKey(dayKey, stageId);
+  const adjustment = getStageAdjustment(dayKey, stageId);
   return changeStageAdjustment(() => {
     state.scheduleAdjustments.stages[key] = {
       ...adjustment,
@@ -175,19 +180,19 @@ export function toggleStageCancellation() {
 }
 
 export function clearStageAdjustments() {
-  if (editingAdjustmentStageId === null) return;
+  if (!editingStage) return;
   return changeStageAdjustment(() => {
-    const key = stageAdjustmentKey(state.currentDay, editingAdjustmentStageId);
+    const key = stageAdjustmentKey(editingStage.dayKey, editingStage.stageId);
     delete state.scheduleAdjustments.stages[key];
     stageSlots().forEach(act => delete state.scheduleAdjustments.acts[act.adjustmentKey]);
   }, "ステージの調整を解除しました", "この日のこのステージの時刻変更と中止をすべて解除しますか？");
 }
 
 function changeStageAdjustment(apply, message, confirmation) {
-  const stageId = editingAdjustmentStageId;
-  const day = state.currentDay;
+  const target = editingStage;
+  if (!checkEditingDay(target.dayKey)) return;
   return runSettingChange(() => {
-    if (day !== state.currentDay || stageId !== editingAdjustmentStageId) return;
+    if (target !== editingStage || !checkEditingDay(target.dayKey)) return;
     apply();
     if (!saveScheduleAdjustments()) return;
     refreshAdjustedSchedule();

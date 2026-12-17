@@ -1,7 +1,8 @@
-import { pxPerMinute, headerHeight, $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender } from "./ui.js";
-import { state, canSaveSetting, saveSetting, runSettingChange, cancelPendingSettingChange } from "./model.js";
+import { pxPerMinute, headerHeight, $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender, showModal, hideModal, isModalOpen } from "./ui.js";
+import { state, canSaveSetting, saveSetting, runSettingChange, cancelPendingSettingChange, checkEditingDay } from "./model.js";
 
 let editingManualEntryId = null;
+let editingDayKey = null;
 let currentPersonalEntryMode = "column";
 
 export function renderManualEntryCard(container, entry, lane, laneCount) {
@@ -49,6 +50,7 @@ function findEditablePersonalEntry(mode, entryId) {
 }
 
 function openPersonalEntryForm(mode, entryId) {
+  if (isModalOpen()) return;
   const isEditing = entryId !== null;
   const entry = isEditing ? findEditablePersonalEntry(mode, entryId) : null;
   if (isEditing && !entry) return;
@@ -56,9 +58,10 @@ function openPersonalEntryForm(mode, entryId) {
   cancelPendingSettingChange();
   currentPersonalEntryMode = mode;
   editingManualEntryId = entry?.id ?? null;
+  editingDayKey = entry?.dayKey ?? state.currentDay;
   const label = mode === "memo" ? "予定メモ" : "手入力の予定";
   $("manual-entry-title").textContent = entry ? `${label}を編集` : `${label}を追加`;
-  const day = state.eventDays.find((item) => item.key === state.currentDay);
+  const day = state.eventDays.find((item) => item.key === editingDayKey);
   $("manual-entry-day").textContent = day
     ? `${day.date.day}日(${day.date.weekday})`
     : "";
@@ -83,19 +86,21 @@ function openPersonalEntryForm(mode, entryId) {
     endInput.value = minutesToTime(end);
   }
   $("manual-entry-delete").classList.toggle("hidden", !entry);
-  $("manual-entry-modal").classList.remove("hidden");
-  $("manual-entry-name").focus();
+  showModal($("manual-entry-modal"), $("manual-entry-name"));
 }
 
 export function closeManualEntryForm() {
   cancelPendingSettingChange();
-  $("manual-entry-modal").classList.add("hidden");
+  hideModal($("manual-entry-modal"), $(`tab-${state.activeTab}`));
   editingManualEntryId = null;
+  editingDayKey = null;
   currentPersonalEntryMode = "column";
 }
 
 export function saveManualEntry(event) {
   event.preventDefault();
+  const dayKey = editingDayKey;
+  if (dayKey === null || !checkEditingDay(dayKey)) return;
   const name = $("manual-entry-name").value.trim();
   const start = $("manual-entry-start").value;
   const end = $("manual-entry-end").value;
@@ -114,10 +119,11 @@ export function saveManualEntry(event) {
   }
 
   const note = $("manual-entry-note").value.trim();
-  return runSettingChange(() => savePersonalEntry({ name, start, end, note }));
+  return runSettingChange(() => savePersonalEntry(dayKey, { name, start, end, note }));
 }
 
-function savePersonalEntry(values) {
+function savePersonalEntry(dayKey, values) {
+  if (editingDayKey !== dayKey || !checkEditingDay(dayKey)) return;
   const mode = currentPersonalEntryMode;
   const storageKey = mode === "memo" ? state.memoStorageKey : state.manualStorageKey;
   const wasEditing = editingManualEntryId !== null;
@@ -126,7 +132,7 @@ function savePersonalEntry(values) {
   const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
   const entry = {
     id: editingManualEntryId ?? (window.crypto?.randomUUID?.() ?? `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`),
-    dayKey: state.currentDay,
+    dayKey,
     ...values,
   };
   const nextEntries = editedEntry

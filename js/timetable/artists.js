@@ -1,10 +1,12 @@
-import { $, escapeHtml, formatTime, getStageIcon } from "./ui.js";
+import { $, escapeHtml, formatTime, getStageIcon, showModal, hideModal, isModalOpen } from "./ui.js";
 import { state, cancelPendingSettingChange } from "./model.js";
 import { toggleActSelect } from "./selection.js";
 
 let artistSearchQuery = "";
+let closeTimer;
 
 export function showArtistDetailModal(groupId) {
+  if (isModalOpen()) return;
   cancelPendingSettingChange();
   const artist = state.artists.get(groupId);
   const name = artist.name;
@@ -13,7 +15,7 @@ export function showArtistDetailModal(groupId) {
     : name;
   renderModalScheduleList(groupId);
   const modal = $("artist-detail-modal");
-  modal.classList.remove("hidden");
+  showModal(modal, modal.querySelector("button"));
   setTimeout(() => {
     modal.firstElementChild.classList.remove("scale-95");
     modal.firstElementChild.classList.add("scale-100");
@@ -25,8 +27,9 @@ export function closeArtistDetailModal() {
   const modal = $("artist-detail-modal");
   modal.firstElementChild.classList.remove("scale-100");
   modal.firstElementChild.classList.add("scale-95");
-  setTimeout(() => {
-    modal.classList.add("hidden");
+  clearTimeout(closeTimer);
+  closeTimer = setTimeout(() => {
+    hideModal(modal, $(`tab-${state.activeTab}`));
   }, 150);
 }
 
