@@ -1970,6 +1970,150 @@ async function personalPage(t, entries) {
   };
 }
 
+async function shortManualPage(t, entries = [[], []]) {
+  const { page, ready, stored } = await personalPage(t, entries);
+  await page.setViewportSize({ width: 320, height: 844 });
+  const columns = page.locator("#stage-columns");
+  const addButton = columns.getByRole("button", { name: "+追加", exact: true });
+  const card = name => columns.locator(`button[title^="${name} ("]`);
+  const modal = page.locator("#manual-entry-modal");
+  const nameInput = page.locator("#manual-entry-name");
+  const startInput = page.locator("#manual-entry-start");
+  const endInput = page.locator("#manual-entry-end");
+  const noteInput = page.locator("#manual-entry-note");
+  const cancel = modal.getByRole("button", { name: "キャンセル", exact: true });
+  const save = async () => {
+    await modal.getByRole("button", { name: "保存", exact: true }).click();
+    await modal.waitFor({ state: "hidden" });
+  };
+  const add = async ({ name, start, end, note = "" }) => {
+    await addButton.click();
+    await nameInput.fill(name);
+    await startInput.fill(start);
+    await endInput.fill(end);
+    await noteInput.fill(note);
+    await save();
+    await card(name).waitFor();
+  };
+  const open = async (entry, lower = false) => {
+    const target = card(entry.name);
+    const [x, y] = await cardCenter(target);
+    const rect = await target.boundingBox();
+    await page.mouse.click(x, lower ? rect.y + rect.height - 2 : y);
+    await modal.waitFor();
+    assert.deepEqual(await Promise.all([nameInput.inputValue(), startInput.inputValue(), endInput.inputValue()]),
+      [entry.name, entry.start, entry.end], `${entry.name}の${lower ? "下部" : "中央"}を押した編集対象`);
+  };
+  return { page, ready, stored, columns, card, add, open, cancel, save, nameInput, noteInput };
+}
+
+async function checkManualText(card, entry) {
+  for (const label of [entry.name, `${entry.start}–${entry.end}`]) {
+    const { bounds, textBounds, rects } = await card.getByText(label, { exact: true }).evaluate(el => {
+      const range = new Range();
+      range.selectNodeContents(el);
+      return {
+        bounds: el.closest("button").getBoundingClientRect().toJSON(),
+        textBounds: el.getBoundingClientRect().toJSON(),
+        rects: [...range.getClientRects()].map(rect => rect.toJSON()),
+      };
+    });
+    assert.ok(textBounds.height > 0 && rects.length > 0 && rects.every(rect =>
+      rect.width > 0 && rect.height > 0 && rect.left >= textBounds.left - 1 && rect.right <= textBounds.right + 1 &&
+      rect.left > bounds.left && rect.right < bounds.right && rect.top > bounds.top && rect.bottom < bounds.bottom),
+    `${label}の文字が枠内に表示される: ${JSON.stringify({ bounds, textBounds, rects })}`);
+  }
+}
+
+test("全体表の単独の短い手入力予定は狭幅と再読込後も名前・時刻を枠内に表示する", async t => {
+  const { page, ready, card, add, open, cancel, noteInput } = await shortManualPage(t);
+  const entries = [
+    { name: "帰りの集合", start: "20:55", end: "21:00", note: "出口前に集合" },
+    { name: "休憩場所", start: "10:20", end: "10:30" },
+    { name: "移動予定", start: "10:45", end: "11:00" },
+  ];
+  for (const entry of entries) await add(entry);
+  for (const reload of [false, true]) {
+    if (reload) {
+      await page.reload();
+      await ready();
+    }
+    await page.evaluate(() => document.fonts.ready);
+    for (const [i, entry] of entries.entries()) {
+      const target = card(entry.name);
+      await checkActStart(target, [715, 80, 105][i]);
+      await checkManualText(target, entry);
+      await open(entry, i === 0);
+      assert.equal(await noteInput.inputValue(), entry.note ?? "");
+      if (entry.note) assert.ok((await target.getAttribute("title")).includes(entry.note));
+      await cancel.click();
+    }
+  }
+});
+
+test("全体表の隣接・同時開始の短い手入力予定は中央と下部で押した予定を編集できる", async t => {
+  const otherDay = personalEntry("next-day", "別日の予定", "10:00", "10:05", "day2");
+  const memo = personalEntry("memo", "予定メモの本文", "10:00", "10:05");
+  const { page, ready, stored, columns, card, add, open, cancel, save, nameInput } =
+    await shortManualPage(t, [[otherDay], [memo]]);
+  const [first, next, sameStartA, sameStartB, normal, nextNormal] = [
+    { name: "朝の集合", start: "10:00", end: "10:05" },
+    { name: "入場待ち", start: "10:05", end: "10:10" },
+    { name: "特典交換", start: "10:30", end: "10:35" },
+    { name: "受付確認", start: "10:30", end: "10:40" },
+    { name: "昼食休憩", start: "11:00", end: "11:20" },
+    { name: "移動時間", start: "11:20", end: "11:40" },
+  ];
+  for (const entry of [normal, nextNormal]) await add(entry);
+  const beforeOverlap = await checkGridWidths(page);
+  for (const entry of [first, next, sameStartA, sameStartB]) await add(entry);
+  const [originals, originalMemos] = await stored();
+  await page.evaluate(() => document.fonts.ready);
+  for (const [a, b] of [[first, next], [sameStartA, sameStartB]]) {
+    for (const entry of [a, b]) {
+      for (const lower of [false, true]) {
+        await open(entry, lower);
+        await cancel.click();
+      }
+      await checkManualText(card(entry.name), entry);
+    }
+    await checkActSeparation(card(a.name), card(b.name));
+  }
+  await checkActSeparation(card(normal.name), card(nextNormal.name));
+  const afterOverlap = await checkGridWidths(page);
+  const manualWidth = afterOverlap.columns.at(-1);
+  assert.ok(manualWidth > beforeOverlap.columns.at(-1));
+  for (const entry of [normal, nextNormal]) {
+    const rect = await card(entry.name).boundingBox();
+    assert.ok(rect.width >= manualWidth - 5);
+    await checkManualText(card(entry.name), entry);
+  }
+  assert.equal(await columns.locator(".cursor-pointer").count(), 1);
+
+  const renamed = { ...first, name: "変更後の集合" };
+  await open(first, true);
+  await nameInput.fill(renamed.name);
+  await save();
+  await page.reload();
+  await ready();
+  const [saved, savedMemos] = await stored();
+  assert.deepEqual(JSON.parse(saved), JSON.parse(originals).map(entry =>
+    entry.name === first.name ? { ...entry, name: renamed.name } : entry));
+  assert.equal(savedMemos, originalMemos);
+  await open(renamed, true);
+  await cancel.click();
+
+  await page.locator("#day-day2-btn").click();
+  await card(otherDay.name).waitFor();
+  assert.equal(await columns.locator("button[title]").count(), 1);
+  await page.locator("#day-day1-btn").click();
+  await card(renamed.name).waitFor();
+  assert.equal(await columns.locator("button[title]").count(), 6);
+  assert.equal(await card(otherDay.name).count(), 0);
+  await page.locator("#tab-memos").click();
+  await page.locator("#schedule-memo-list").getByText(memo.name, { exact: true }).waitFor();
+});
+
 test("手入力・予定メモの空IDや重複IDは選択したカードの操作を中断し原文を保つ", async t => {
   const entries = [
     personalEntry("same", "one", "10:00", "10:25"),
