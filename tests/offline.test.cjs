@@ -2554,3 +2554,47 @@ test("同キー保護中は未作成の4設定を追加せず、ステージの�
   }
   assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), initial);
 });
+
+test("版28の一覧は更新失敗時に残り、再試行後はオフラインの通常削除で4設定を保つ", async t => {
+  const overrides = rangeCatalog(rangeEvent("builtin", null));
+  const worker = read("sw.js").toString();
+  const version = worker.match(/const VERSION = "(\d+)"/)[1];
+  // 版28の削除ボタンの表記だけを再現して、新旧の一覧を区別する。
+  const script = "js/events.js";
+  overrides.set("sw.js", worker.replace(`VERSION = "${version}"`, 'VERSION = "28"'));
+  overrides.set(script, read(script).toString().replace('"取込JSONを削除"', '"削除"'));
+  const { page } = await rangePage(t, overrides, "allow", { [script]: "public, max-age=600" });
+  await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
+  const previous = await activeCache(page);
+  assert.ok(previous.endsWith(":28:a"));
+  const { seed, card, checkStorage, originalRaw, confirm, removeAll } = importedRemovalFixture();
+  await seed(page);
+  const oldButton = card(page).getByRole("button", { name: "削除", exact: true });
+  await oldButton.waitFor();
+
+  overrides.delete("sw.js");
+  overrides.delete(script);
+  const catalogPath = "data/event-catalog.json";
+  const originalCatalog = overrides.get(catalogPath);
+  overrides.set(catalogPath, '{"events":[]}');
+  assert.ok(Number(version) > 28);
+  assert.equal(await updateWorker(page), "redundant");
+  assert.equal(await activeCache(page), previous);
+  await page.context().setOffline(true);
+  await page.reload();
+  await oldButton.waitFor();
+  await checkStorage(page, originalRaw);
+
+  overrides.set(catalogPath, originalCatalog);
+  await page.context().setOffline(false);
+  assert.equal(await updateWorker(page), "activated");
+  assert.ok((await activeCache(page)).endsWith(`:${version}:a`));
+  await page.context().setOffline(true);
+  await page.reload();
+  await removeAll(page).waitFor();
+  await card(page).getByRole("button", { name: "取込JSONを削除", exact: true }).waitFor();
+  await checkStorage(page, originalRaw);
+  await confirm(page, true);
+  await page.locator("#import-message").filter({ hasText: "取込JSONを削除しました" }).waitFor();
+  await checkStorage(page, null);
+});
