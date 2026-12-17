@@ -3767,3 +3767,46 @@ test("版29のタイテは更新失敗時に残り、再試行後はオフライ
   await page.reload();
   await checkPanel(true);
 });
+
+test("版30からの更新失敗時は旧版の全体表を維持し、再試行後はオフラインで新版の描画JSとCSSを使う", async t => {
+  const data = rangeEvent("grid-update", null);
+  const overrides = rangeCatalog(data);
+  const worker = read("sw.js").toString();
+  const version = worker.match(/const VERSION = "(\d+)"/)[1];
+  assert.ok(Number(version) > 30);
+  overrides.set("sw.js", worker.replace(`VERSION = "${version}"`, 'VERSION = "30"'));
+  const files = ["js/timetable/timeline.js", "js/timetable/personal.js", "assets/css/timetable.css"];
+  const current = files.map(file => read(file).toString());
+  // Git履歴を使わず、版30で保存した各ファイルを識別する。
+  const previous = current.map(text => "/* v30 */\n" + text);
+  files.forEach((file, i) => overrides.set(file, previous[i]));
+  const { page, base } = await rangePage(t, overrides, "allow",
+    Object.fromEntries(files.map(file => [file, "public, max-age=600"])));
+  await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
+  const oldData = await activeCache(page);
+  assert.ok(oldData.endsWith(":30:a"));
+  await page.goto(base + "?event=grid-update");
+  await checkTimetable(page, data);
+  const checkOffline = async (expectedData, expectedFiles) => {
+    await page.context().setOffline(true);
+    await page.reload();
+    await checkTimetable(page, data);
+    assert.equal(await activeCache(page), expectedData);
+    for (const [i, file] of files.entries()) {
+      const actual = await page.evaluate(async path => (await fetch(path, { cache: "no-store" })).text(), file);
+      assert.equal(actual, expectedFiles[i], file);
+    }
+  };
+
+  for (const file of ["sw.js", ...files]) overrides.delete(file);
+  const catalogPath = "data/event-catalog.json";
+  const originalCatalog = overrides.get(catalogPath);
+  overrides.set(catalogPath, '{"events":[]}');
+  assert.equal(await updateWorker(page), "redundant");
+  await checkOffline(oldData, previous);
+
+  overrides.set(catalogPath, originalCatalog);
+  await page.context().setOffline(false);
+  assert.equal(await updateWorker(page), "activated");
+  await checkOffline(oldData.replace(/:30:a$/, `:${version}:a`), current);
+});
