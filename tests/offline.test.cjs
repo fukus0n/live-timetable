@@ -484,6 +484,217 @@ test("取込の存在確認や書込が失敗したら原文を保ち、再試�
   }
 });
 
+async function importTabs(t) {
+  const overrides = new Map();
+  const base = await startServer(t, overrides);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  context.setDefaultTimeout(10000);
+  const a = await context.newPage();
+  const b = await context.newPage();
+  const original = rangeEvent("test-import-tabs", null);
+  const key = "morimori.custom-event." + original.event.key;
+  const raw = JSON.stringify(original, null, 2);
+  const otherKey = "morimori.custom-event.other";
+  const otherRaw = JSON.stringify(rangeEvent("other", null));
+  const starKey = "gg_fes_acts_" + original.event.key;
+  await b.goto(base + "events.html");
+  const setRaw = value => b.evaluate(([key, value]) => {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  }, [key, value]);
+  const reset = async (initial = raw) => {
+    await setRaw(initial);
+    await b.evaluate(([otherKey, otherRaw, starKey]) => {
+      localStorage.setItem(otherKey, otherRaw);
+      localStorage.setItem(starKey, "{ }");
+    }, [otherKey, otherRaw, starKey]);
+    await b.reload();
+    await a.goto(base + "events.html");
+  };
+  const checkStored = async (expected, star = "{ }") => {
+    assert.deepEqual(await b.evaluate(keys => keys.map(key => localStorage.getItem(key)),
+      [key, otherKey, starKey]), [expected, otherRaw, star]);
+  };
+  const card = page => page.locator("#imported-events article").filter({ hasText: original.event.name });
+  const remove = page => card(page).getByRole("button", { name: "削除", exact: true });
+  const replace = async (sameName = true) => {
+    const data = structuredClone(original);
+    data.artists[0].name = "別タブの出演者";
+    if (!sameName) data.event.name = "変更後のイベント";
+    b.once("dialog", dialog => dialog.accept());
+    await importEvent(b, data);
+    await b.locator("#import-message").filter({ hasText: "追加しました" }).waitFor();
+    await checkStored(JSON.stringify(data));
+    return data;
+  };
+  const message = a.locator("#import-message");
+  return { a, b, key, raw, original, starKey, reset, setRaw, checkStored, card, remove, replace, message, overrides };
+}
+
+for (const during of [false, true]) {
+  test(`取込削除の確認${during ? "中" : "前"}に別タブが異名・同名で置換または本文を消したら削除しない`, async t => {
+    const { a, raw, reset, setRaw, remove, replace, checkStored, message } = await importTabs(t);
+    let dialogs = 0;
+    if (!during) a.on("dialog", dialog => { dialogs++; return dialog.dismiss(); });
+    for (const change of [
+      async () => JSON.stringify(await replace(false)),
+      async () => JSON.stringify(await replace(true)),
+      async () => { await setRaw(raw + " "); return raw + " "; },
+      async () => { await setRaw(null); return null; },
+    ]) {
+      await reset();
+      let expected;
+      if (during) {
+        const pending = a.waitForEvent("dialog");
+        const click = remove(a).click();
+        const dialog = await pending;
+        try {
+          expected = await change();
+        } finally {
+          await dialog.accept();
+          await click;
+        }
+      } else {
+        expected = await change();
+        await remove(a).click();
+        assert.equal(dialogs, 0);
+      }
+      await message.waitFor();
+      await checkStored(expected);
+      assert.match(await message.textContent(), /中止.*再読み込み/);
+      await a.reload();
+      assert.equal(await a.locator("#imported-events article").count(), expected === null ? 1 : 2);
+    }
+  });
+}
+
+test("取込置換の確認中に別タブで保存・削除された本文を上書き・復活しない", async t => {
+  const { a, b, reset, original, starKey, replace, remove, message, checkStored, setRaw } = await importTabs(t);
+  for (const [change, initial] of [["置換"], ["削除"], ["空文字の消失", ""], ["破損値の変更", "{"]]) {
+    await reset(initial);
+    const pending = a.waitForEvent("dialog");
+    const upload = importEvent(a, rangeEvent(original.event.key, customRange));
+    const dialog = await pending;
+    let expected = null;
+    if (change === "置換") {
+      expected = JSON.stringify(await replace());
+    } else if (change === "削除") {
+      b.once("dialog", dialog => dialog.accept());
+      await remove(b).click();
+      await b.locator("#import-message").filter({ hasText: "削除しました" }).waitFor();
+    } else if (change === "空文字の消失") {
+      await setRaw(null);
+    } else {
+      expected = "{ ";
+      await setRaw(expected);
+    }
+    const star = await b.evaluate(key => localStorage.getItem(key), starKey);
+    await checkStored(expected, star);
+    await dialog.accept();
+    await upload;
+    await message.waitFor();
+    await checkStored(expected, star);
+    assert.match(await message.textContent(), /中止.*再読み込み/);
+  }
+});
+
+test("取込置換の承認後に収録重複とカタログ取得中の変更を確認する", async t => {
+  const { a, reset, original, raw, setRaw, checkStored, message, overrides } = await importTabs(t);
+  for (const scenario of ["重複", "取得失敗", "待機中の変更"]) {
+    overrides.clear();
+    await reset();
+    let approved = false;
+    const changed = scenario === "待機中の変更";
+    if (changed) {
+      await a.route("**/data/event-catalog.json", async route => {
+        if (approved) await setRaw(raw + " ");
+        await route.continue();
+      });
+    }
+    const pending = a.waitForEvent("dialog");
+    const upload = importEvent(a, rangeEvent(original.event.key, customRange));
+    const dialog = await pending;
+    if (scenario === "重複") overrides.set("data/event-catalog.json", rangeCatalog(original).get("data/event-catalog.json"));
+    if (scenario === "取得失敗") overrides.set("data/event-catalog.json", "{");
+    approved = true;
+    await dialog.accept();
+    await upload;
+    await message.waitFor();
+    await checkStored(changed ? raw + " " : raw);
+    assert.doesNotMatch(await message.textContent(), /追加しました/);
+    if (scenario === "重複") assert.match(await message.textContent(), /収録済みイベントと重複/);
+  }
+});
+
+test("取込削除の確認前と削除・置換の承認後に読取失敗なら中止し、取消と再試行ができる", async t => {
+  const { a, key, raw, original, reset, remove, message, checkStored } = await importTabs(t);
+  for (const action of ["確認前", "削除", "置換"]) {
+    await reset();
+    await a.evaluate(({ key, failAt }) => {
+      const getItem = Storage.prototype.getItem;
+      let reads = 0;
+      Storage.prototype.getItem = function (name) {
+        if (name === key && ++reads === failAt) throw new DOMException("test", "SecurityError");
+        return getItem.call(this, name);
+      };
+    }, { key, failAt: action === "確認前" ? 1 : 2 });
+    let dialogs = 0;
+    const accept = dialog => { dialogs++; return dialog.accept(); };
+    a.on("dialog", accept);
+    if (action === "置換") await importEvent(a, rangeEvent(original.event.key, customRange));
+    else await remove(a).click();
+    await message.waitFor();
+    assert.equal(dialogs, Number(action !== "確認前"));
+    assert.match(await message.textContent(), /確認でき.*中止/);
+    await checkStored(raw);
+    a.off("dialog", accept);
+  }
+  await a.reload();
+  a.once("dialog", dialog => dialog.dismiss());
+  await remove(a).click();
+  await checkStored(raw);
+  a.once("dialog", dialog => dialog.accept());
+  await remove(a).click();
+  await message.filter({ hasText: "削除しました" }).waitFor();
+  await a.reload();
+  assert.equal(await remove(a).count(), 0);
+});
+
+test("取込の旧カードは現在の本文・名前で書き出し、無効な本文や取得失敗時は書き出さない", async t => {
+  const { a, key, reset, replace, setRaw, card, message } = await importTabs(t);
+  await reset();
+  const current = await replace(false);
+  const button = card(a).getByText("JSONを書き出す");
+  const pending = a.waitForEvent("download");
+  await button.click();
+  const download = await pending;
+  assert.equal(download.suggestedFilename(), current.event.key + ".json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(await download.path())), current);
+  assert.ok((await message.textContent()).includes(current.event.name));
+  await a.evaluate(() => {
+    window.downloadAttempts = 0;
+    HTMLAnchorElement.prototype.click = () => { window.downloadAttempts++; };
+  });
+  const valid = JSON.stringify(current);
+  for (const value of [null, "{", JSON.stringify(rangeEvent("other", null)), valid]) {
+    await setRaw(value);
+    if (value === valid) {
+      await a.evaluate(key => {
+        const getItem = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (name) {
+          if (name === key) throw new DOMException("test", "SecurityError");
+          return getItem.call(this, name);
+        };
+      }, key);
+    }
+    await button.click();
+    assert.match(await message.textContent(), /読み込めません/);
+    assert.equal(await a.evaluate(() => window.downloadAttempts), 0);
+  }
+});
+
 async function activeCache(page) {
   return page.evaluate(async () => (await caches.match(new URL("./active-data", location.href))).text());
 }

@@ -16,8 +16,8 @@ export function getImportedEvents() {
     for (let index = 0; index < localStorage.length; index += 1) {
       const storageKey = localStorage.key(index);
       if (!storageKey?.startsWith(STORAGE_PREFIX)) continue;
-      const data = getImportedEvent(storageKey.slice(STORAGE_PREFIX.length));
-      if (data) events.push(data);
+      const record = readImportedEvent(storageKey.slice(STORAGE_PREFIX.length));
+      if (record) events.push(record);
     }
   } catch {}
   return events;
@@ -28,22 +28,28 @@ export function hasLegacyTimeRange(data) {
   return range === false || range === 0 || range === "";
 }
 
-export function getImportedEvent(key, { forDisplay = false } = {}) {
+// 欠損の null、破損した原文、取得例外を区別して置換・削除の対象を照合する。
+export function getImportedEventRaw(key) {
+  return localStorage.getItem(STORAGE_PREFIX + key);
+}
+
+function readImportedEvent(key, { forDisplay = false } = {}) {
   try {
-    const data = JSON.parse(localStorage.getItem(STORAGE_PREFIX + key));
+    const raw = getImportedEventRaw(key);
+    const data = JSON.parse(raw);
     // 旧版で取り込めた3値は表示時だけ既定範囲を使い、書き出しには元の値を残す。
     const displayData = hasLegacyTimeRange(data)
       ? { ...data, event: { ...data.event, timeRange: null } }
       : data;
     if (validate(displayData).length || displayData.event.key !== key) return null;
-    return forDisplay ? displayData : data;
+    return { raw, data: forDisplay ? displayData : data };
   } catch {
     return null;
   }
 }
 
-export function hasStoredImportedEvent(key) {
-  return localStorage.getItem(STORAGE_PREFIX + key) !== null;
+export function getImportedEvent(key, options) {
+  return readImportedEvent(key, options)?.data ?? null;
 }
 
 export function saveImportedEvent(data) {
