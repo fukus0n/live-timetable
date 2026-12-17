@@ -91,6 +91,9 @@ function appendTimelineGridLines(container, totalMinutes, topOffset) {
 const actCardInset = 2;
 // 短い枠でも名前2行と時刻・状態を上下の余白・枠線込みで収める。
 const minGridActHeight = 36;
+const minStageWidth = 125;
+// 時刻、変更・中止、★★と枠の左右の余白を含めた1レーンの最低幅。
+const minActLaneWidth = 112;
 
 function scheduleCardHeight(act) {
   return (act.endMin - act.startMin) * pxPerMinute - 2 * actCardInset;
@@ -189,12 +192,9 @@ export function renderGrid() {
   const totalMinutes = (state.endHour - state.startHour) * 60;
   let gridHeight = totalMinutes * pxPerMinute + headerHeight;
 
-  const colWidthPercent = 100 / activeStages.length;
-
   activeStages.forEach((stage) => {
     const col = document.createElement("div");
     col.className = `flex-1 relative border-r border-slate-200/80 min-w-[125px] ${stage.bg}/10`;
-    col.style.width = `${colWidthPercent}%`;
 
     const icon = getStageIcon(stage.category);
     const header = document.createElement("div");
@@ -256,6 +256,7 @@ export function renderGrid() {
       // 実時間の重なりに加えて、最小高で隣にかかる場合も別レーンに並べる。
       ({ act, height }) => Math.max(act.endMin, act.startMin + height / pxPerMinute),
     );
+    let maxLaneCount = 1;
     positions.forEach(({ item: { act, height }, lane, cluster }) => {
       const duration = act.endMin - act.startMin;
       const level = state.selectedActMap.get(act.id) || 0;
@@ -264,6 +265,7 @@ export function renderGrid() {
       const card = createScheduleCardShell(act, stage, level, false, height);
       gridHeight = Math.max(gridHeight, act.startMin * pxPerMinute + headerHeight + height + 2 * actCardInset);
       if (cluster.count > 1) {
+        maxLaneCount = Math.max(maxLaneCount, cluster.count);
         card.style.left = `calc(${100 * lane / cluster.count}% + 1px)`;
         card.style.right = `calc(${100 * (cluster.count - lane - 1) / cluster.count}% + 1px)`;
       }
@@ -291,7 +293,9 @@ export function renderGrid() {
           ? `<span class="slot-status rounded bg-amber-100 ${statusStyle} text-amber-700">変更</span>`
           : "";
       if (duration >= 20) {
-        card.innerHTML = `<div class="flex items-start justify-between"><span class="text-[8px] font-outfit font-bold ${timeColor}">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span><div class="flex shrink-0">${statusBadge}${starsHtml}</div></div><div class="text-[10px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${act.isCancelled ? "line-through text-slate-500" : textColor}">${name}</div>`;
+        // 20〜22分枠でも時刻行と名前2行を収めるため、上下の余白を詰める。
+        if (duration <= 22) card.style.paddingBlock = "1px";
+        card.innerHTML = `<div class="flex items-start justify-between"><span class="text-[8px] font-outfit font-bold ${timeColor}">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span><div class="flex shrink-0">${statusBadge}${starsHtml}</div></div><div class="text-[10px] tracking-tight leading-tight line-clamp-2 break-all mt-0.5 ${act.isCancelled ? "line-through text-slate-500" : textColor}">${name}</div>`;
       } else {
         card.classList.replace("p-1", "short-act-card");
         card.innerHTML = `
@@ -305,6 +309,10 @@ export function renderGrid() {
       }
       col.appendChild(card);
     });
+    if (maxLaneCount > 1) {
+      // 列の右枠線の内側に各レーンの幅を確保する。
+      col.style.minWidth = `${maxLaneCount * minActLaneWidth + 1}px`;
+    }
     container.appendChild(col);
   });
 
@@ -317,10 +325,11 @@ function sizeTimelineGrid(gridId, columnsId, nowLineId, scrollId) {
   const columns = $(columnsId);
   const nowLine = $(nowLineId);
   const scroll = $(scrollId);
-  const stageWidth = Math.max(
-    scroll.clientWidth - 40,
-    columns.children.length * 125,
+  const minWidth = Array.from(columns.children).reduce(
+    (sum, col) => sum + (Number.parseFloat(col.style.minWidth) || minStageWidth),
+    0,
   );
+  const stageWidth = Math.max(scroll.clientWidth - 40, minWidth);
   const totalWidth = stageWidth + 40;
 
   grid.style.width = `${totalWidth}px`;
