@@ -33,50 +33,48 @@ export function createTimeAxis(containerId, hasHeader) {
   }
 }
 
+let cardPress = null;
+
+export function cancelCardPress() {
+  if (!cardPress) return;
+  clearTimeout(cardPress.timer);
+  cardPress.controller.abort();
+  cardPress = null;
+}
+
 function setupCardEvents(card, actId, groupId, isMyGrid) {
-  let timer = null,
-    hold = false,
-    startX = 0,
-    startY = 0;
-  card.onpointerdown = (e) => {
-    if (e.button !== 0 && e.pointerType === "mouse") return;
-    hold = false;
-    startX = e.clientX;
-    startY = e.clientY;
-    timer = setTimeout(() => {
-      hold = true;
+  card.onpointerdown = (start) => {
+    if (!start.isPrimary || start.button !== 0) return;
+    cancelCardPress();
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true };
+    let x = start.clientX;
+    let y = start.clientY;
+    function finish(longPress) {
+      cancelCardPress();
+      // タッチでは枠外で離しても暗黙のキャプチャで元のカードに届く。
+      if (!card.contains(document.elementFromPoint(x, y))) return;
       if (state.isScheduleAdjustMode && !isMyGrid) openActAdjustment(actId);
-      else showArtistDetailModal(groupId);
-    }, 500);
-  };
-  card.onpointermove = (e) => {
-    if (
-      timer &&
-      Math.hypot(e.clientX - startX, e.clientY - startY) > 10
-    ) {
-      clearTimeout(timer);
-      timer = null;
-      hold = true;
+      else if (longPress) showArtistDetailModal(groupId);
+      else toggleActSelect(actId);
     }
-  };
-  card.onpointerup = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    if (!hold) {
-      if (state.isScheduleAdjustMode && !isMyGrid) {
-        openActAdjustment(actId);
-      } else {
-        toggleActSelect(actId);
+    function track(event) {
+      if (event.pointerId !== start.pointerId) return;
+      x = event.clientX;
+      y = event.clientY;
+      if (event.type === "pointercancel" || Math.hypot(x - start.clientX, y - start.clientY) > 10) {
+        cancelCardPress();
+      } else if (event.type === "pointerup") {
+        finish(false);
       }
     }
-  };
-  card.onpointercancel = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
+    // 枠外の移動・解放も押下中だけ追跡する。
+    cardPress = { controller, timer: setTimeout(() => finish(true), 500) };
+    window.addEventListener("pointermove", track, options);
+    window.addEventListener("pointerup", track, options);
+    window.addEventListener("pointercancel", track, options);
+    window.addEventListener("scroll", cancelCardPress, options);
+    window.addEventListener("blur", cancelCardPress, { signal: controller.signal });
   };
 }
 
@@ -176,6 +174,7 @@ function positionSlots(items, startOf, endOf) {
 }
 
 export function renderGrid() {
+  cancelCardPress();
   const container = $("stage-columns");
   container.innerHTML = "";
   const activeStages = state.stages.filter((s) => state.visibleStageIds.has(s.id));
@@ -378,6 +377,7 @@ function renderMyGrid(myActs) {
 }
 
 export function renderMySchedule() {
+  cancelCardPress();
   const container = $("my-schedule-list"),
     emptyState = $("my-empty-state");
   container.innerHTML = "";
