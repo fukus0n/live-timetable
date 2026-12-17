@@ -6,8 +6,8 @@
 
 | 順 | チケット | 状態 | 優先度 | 難易度 | 依存先 | ④担当・モデル・思考量 |
 |---|---|---|---|---|---|---|
-| 1 | [T-001 確認した取込本文だけを置換・削除する](tickets/T-001.md) | 未着手 | 高 | 高 | 調査03の取込確認・タブ間確認の実装（反映済み） | `tt-senior-developer`（GPT-6.3 Astra / High） |
-| 2 | [T-002 通常の取込削除で個人設定4種を残す](tickets/T-002.md) | 未着手 | 高 | 低 | T-001 | `tt-light-fix`（GPT-6.2 Sol / Medium） |
+| 1 | [T-001 確認した取込本文だけを置換・削除する](tickets/T-001.md) | ④完了・⑤待ち（全47件合格） | 高 | 高 | 調査03の取込確認・タブ間確認の実装（反映済み） | `tt-senior-developer`（GPT-6.3 Astra / High） |
+| 2 | [T-002 通常の取込削除で個人設定4種を残す](tickets/T-002.md) | ④完了・⑤待ち（全50件合格） | 高 | 低 | T-001 | `tt-light-fix`（GPT-6.2 Sol / Medium） |
 | 3 | [T-003 同キー衝突を案内し個人設定の変更を止める](tickets/T-003.md) | 未着手 | 高 | 高 | T-001、T-002、調査03 T-008（反映済み） | `tt-senior-developer`（GPT-6.3 Astra / High） |
 | 4 | [T-004 個人設定の明示削除と削除失敗からの再試行](tickets/T-004.md) | 未着手 | 高 | 高 | T-001、T-002、T-003 | `tt-senior-developer`（GPT-6.3 Astra / High） |
 | 5 | [T-005 取込時のカタログ障害を案内する](tickets/T-005.md) | 未着手 | 中 | 中 | T-001。共通箇所の変更を終えてから実施 | `tt-developer`（GPT-6.2 Sol / High） |
