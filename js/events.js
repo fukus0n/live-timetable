@@ -5,7 +5,27 @@ const builtinList = document.getElementById("builtin-events");
 const importedList = document.getElementById("imported-events");
 const importMessage = document.getElementById("import-message");
 
-function makeEventCard(event, { imported = false } = {}) {
+async function confirmImportedChange(message) {
+  if (!window.confirm(message)) return false;
+  // 確認中の別タブの更新が反映されるよう、次のタスクで照合する。
+  await new Promise(resolve => setTimeout(resolve, 0));
+  return true;
+}
+
+function checkImportedEventUnchanged(key, expectedRaw) {
+  try {
+    if (EventLibrary.getImportedEventRaw(key) === expectedRaw) return true;
+  } catch {
+    showMessage("取込データを確認できなかったため、操作を中止しました。再読み込みしてからお試しください。", true);
+    return false;
+  }
+  renderImportedEvents();
+  showMessage("取込データが変更または削除されたため、操作を中止しました。再読み込みしてからお試しください。", true);
+  return false;
+}
+
+function makeEventCard(event, { importedRaw = null } = {}) {
+  const imported = importedRaw !== null;
   const card = document.createElement("article");
   card.className = "flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm";
 
@@ -81,8 +101,10 @@ function makeEventCard(event, { imported = false } = {}) {
     removeButton.type = "button";
     removeButton.className = "rounded-lg border border-slate-300 px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50";
     removeButton.textContent = "削除";
-    removeButton.addEventListener("click", () => {
-      if (!window.confirm(`「${event.name}」をこのブラウザーから削除しますか？`)) return;
+    removeButton.addEventListener("click", async () => {
+      if (!checkImportedEventUnchanged(event.key, importedRaw)) return;
+      if (!await confirmImportedChange(`「${event.name}」をこのブラウザーから削除しますか？`)) return;
+      if (!checkImportedEventUnchanged(event.key, importedRaw)) return;
       EventLibrary.removeImportedEvent(event.key);
       renderImportedEvents();
       showMessage("イベントを削除しました。", false);
@@ -97,11 +119,11 @@ function renderImportedEvents() {
   importedList.replaceChildren();
   const events = EventLibrary.getImportedEvents();
   document.getElementById("no-imported-events").classList.toggle("hidden", events.length > 0);
-  events.forEach((data) => importedList.appendChild(makeEventCard({
+  events.forEach(({ data, raw }) => importedList.appendChild(makeEventCard({
     ...data.event,
     stages: data.stages,
     artists: data.artists,
-  }, { imported: true })));
+  }, { importedRaw: raw })));
 }
 
 function showMessage(message, isError) {
@@ -151,6 +173,13 @@ async function updateOfflineStorageStatus(catalog) {
   if (time) checkedAt.textContent = `最終確認: ${time}`;
 }
 
+async function checkImportKey(key) {
+  const catalog = await EventLibrary.loadCatalog();
+  if (!catalog.some(item => item.key === key)) return true;
+  showMessage("このkeyは収録済みイベントと重複しています。event.keyを別の値に変更してください。", true);
+  return false;
+}
+
 document.getElementById("import-json-button").addEventListener("click", () => {
   document.getElementById("json-file-input").click();
 });
@@ -170,23 +199,21 @@ document.getElementById("json-file-input").addEventListener("change", async (eve
       return;
     }
 
-    const catalog = await EventLibrary.loadCatalog();
-    if (catalog.some((item) => item.key === data.event.key)) {
-      showMessage("このkeyは収録済みイベントと重複しています。event.keyを別の値に変更してください。", true);
-      return;
-    }
+    const { key } = data.event;
+    if (!await checkImportKey(key)) return;
 
-    let alreadyImported;
+    let raw;
     try {
-      alreadyImported = EventLibrary.hasStoredImportedEvent(data.event.key);
+      raw = EventLibrary.getImportedEventRaw(key);
     } catch {
       showMessage("既存の取込データの有無を確認できませんでした。保存を中止しました。", true);
       return;
     }
-    if (
-      alreadyImported &&
-      !window.confirm(`「${data.event.key}」はすでにあります。新しいデータで置き換えますか？`)
-    ) return;
+    if (raw !== null) {
+      if (!await confirmImportedChange(`「${key}」はすでにあります。新しいデータで置き換えますか？`)) return;
+      if (!await checkImportKey(key)) return;
+      if (!checkImportedEventUnchanged(key, raw)) return;
+    }
 
     EventLibrary.saveImportedEvent(data);
     renderImportedEvents();
