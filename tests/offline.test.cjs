@@ -3090,3 +3090,53 @@ test("版28の一覧は更新失敗時に残り、再試行後はオフライン
   await page.locator("#import-message").filter({ hasText: "取込JSONを削除しました" }).waitFor();
   await checkStorage(page, null);
 });
+
+test("版29のタイテは更新失敗時に残り、再試行後はオフラインでも閉じたエリアを操作できない", async t => {
+  const data = rangeEvent("nav-update", null);
+  const overrides = rangeCatalog(data);
+  const worker = read("sw.js").toString();
+  const version = worker.match(/const VERSION = "(\d+)"/)[1];
+  overrides.set("sw.js", worker.replace(`VERSION = "${version}"`, 'VERSION = "29"'));
+  // 版29で閉じたパネルが操作可能だった初期HTMLと開閉処理だけを再現する。
+  const app = "js/timetable/app.js";
+  overrides.set("index.html", read("index.html").toString().replace(/id="filter-content"\s+inert/, 'id="filter-content"'));
+  overrides.set(app, read(app).toString().replace("panel.inert = !isFilterOpen;", ""));
+  const { page, base } = await rangePage(t, overrides, "allow", { [app]: "public, max-age=600" });
+  await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
+  const previous = await activeCache(page);
+  assert.ok(previous.endsWith(":29:a"));
+  await page.goto(base + "?event=nav-update");
+  const checkPanel = async blocked => {
+    await checkTimetable(page, data);
+    const toggle = page.locator('[data-action="toggleFilterAccordion"]');
+    const canFocus = () => page.locator('#filter-content [data-category="live"]').first().evaluate(button => {
+      button.focus();
+      return button === document.activeElement;
+    });
+    assert.equal(await canFocus(), !blocked);
+    await toggle.click();
+    assert.equal(await canFocus(), true);
+    await toggle.click();
+    assert.equal(await canFocus(), !blocked);
+  };
+  await checkPanel(false);
+
+  for (const file of ["sw.js", "index.html", app]) overrides.delete(file);
+  const catalogPath = "data/event-catalog.json";
+  const originalCatalog = overrides.get(catalogPath);
+  overrides.set(catalogPath, '{"events":[]}');
+  assert.ok(Number(version) > 29);
+  assert.equal(await updateWorker(page), "redundant");
+  assert.equal(await activeCache(page), previous);
+  await page.context().setOffline(true);
+  await page.reload();
+  await checkPanel(false);
+
+  overrides.set(catalogPath, originalCatalog);
+  await page.context().setOffline(false);
+  assert.equal(await updateWorker(page), "activated");
+  assert.ok((await activeCache(page)).endsWith(`:${version}:a`));
+  await page.context().setOffline(true);
+  await page.reload();
+  await checkPanel(true);
+});
