@@ -484,6 +484,14 @@ test("取込の存在確認や書込が失敗したら原文を保ち、再試�
     assert.equal(dialogs - beforeDialogs, Number(writeFailure) + 1);
     assert.equal(await stored(), JSON.stringify(replacement));
   }
+
+  const beforeDialogs = dialogs;
+  await page.setInputFiles("#json-file-input", {
+    name: replacement.event.key + ".json", mimeType: "application/json", buffer: Buffer.from("{"),
+  });
+  await message.filter({ hasText: "ファイルの書式を確認してください" }).waitFor();
+  assert.equal(await stored(), JSON.stringify(replacement));
+  assert.equal(dialogs, beforeDialogs);
 });
 
 async function importTabs(t) {
@@ -747,6 +755,86 @@ function importedRemovalFixture() {
   const values = { ...retained, [bodyKey]: originalRaw };
   const targets = Object.keys(values).filter(name => name.endsWith(key));
   return { original, originalRaw, card, seed, checkStorage, confirm, removeAll, values, targets };
+}
+
+for (const [failure, response] of [
+  ["HTTP 503", { status: 503 }],
+  ["不正JSON", { body: "{" }],
+  ["空カタログ", { json: { events: [] } }],
+  ["オフライン", null],
+]) {
+  test(`取込時のカタログ障害（${failure}）で取込を中止し再試行を案内する`, async t => {
+    const catalogPath = "data/event-catalog.json";
+    const overrides = rangeCatalog(rangeEvent("builtin", null));
+    const healthyCatalog = overrides.get(catalogPath);
+    const { page } = await rangePage(t, overrides);
+    const { original, originalRaw, card, checkStorage, values } = importedRemovalFixture();
+    const bodyKey = "morimori.custom-event." + original.event.key;
+    const replacement = rangeEvent(original.event.key, customRange);
+    replacement.event.name = "再試行で保存するイベント";
+    const message = page.locator("#import-message");
+    const context = page.context();
+    let failing = false;
+    let failAfterApproval = false;
+    let dialogs = 0;
+    await page.route(`**/${catalogPath}`, async route => {
+      if (failing) {
+        if (response) return route.fulfill({ contentType: "application/json", ...response });
+        await context.setOffline(true);
+      }
+      await route.continue();
+    });
+    page.on("dialog", dialog => {
+      dialogs += 1;
+      if (failAfterApproval) failing = true;
+      return dialog.accept();
+    });
+    await page.evaluate(values => Object.assign(localStorage, values), values);
+
+    const phases = ["新規取込", "置換確認前", "置換承認後"];
+    const notices = [];
+    for (const phase of phases) {
+      const before = phase === "新規取込" ? null : originalRaw;
+      await page.evaluate(([key, raw]) => {
+        if (raw === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, raw);
+      }, [bodyKey, before]);
+      await page.reload();
+      await page.locator("#builtin-events article").first().waitFor();
+      const beforeDialogs = dialogs;
+      failAfterApproval = phase === "置換承認後";
+      failing = !failAfterApproval;
+      await importEvent(page, replacement);
+      await message.waitFor();
+      notices.push({ phase, text: await message.textContent() });
+      assert.equal(dialogs - beforeDialogs, Number(failAfterApproval), phase);
+      if (!response) assert.equal(await page.evaluate(() => navigator.onLine), false, phase);
+      await checkStorage(page, before);
+      assert.equal(await card(page).count(), Number(before !== null), phase);
+
+      failing = false;
+      failAfterApproval = false;
+      if (!response) await context.setOffline(false);
+      if (phase === "新規取込" && response?.status === 503) {
+        overrides.set(catalogPath, rangeCatalog(original).get(catalogPath));
+        await importEvent(page, replacement);
+        await message.filter({ hasText: "収録済みイベントと重複しています" }).waitFor();
+        await checkStorage(page, before);
+        assert.equal(dialogs, beforeDialogs);
+        overrides.set(catalogPath, healthyCatalog);
+      }
+      await importEvent(page, replacement);
+      await message.filter({ hasText: "追加しました" }).waitFor();
+      assert.equal(dialogs - beforeDialogs, Number(phase === "置換承認後") + Number(before !== null), phase);
+      await page.reload();
+      await page.locator("#imported-events article").filter({ hasText: replacement.event.name }).waitFor();
+      await checkStorage(page, JSON.stringify(replacement));
+    }
+    assert.deepEqual(notices, phases.map(phase => ({
+      phase,
+      text: "収録済みイベントとの重複を確認できなかったため、取込を中止しました。時間をおいて、もう一度ファイルを選択してください。",
+    })));
+  });
 }
 
 test("取込JSONの通常削除は取消・再取込を通じて個人設定4種の原文を残す", async t => {
