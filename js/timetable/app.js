@@ -30,7 +30,7 @@ import {
   scrollToCurrentTime,
   scrollToMyGridCurrentTime,
 } from "./clock.js";
-import { createTimeAxis, renderGrid, renderMySchedule } from "./timeline.js";
+import { cancelCardPress, createTimeAxis, renderGrid, renderMySchedule } from "./timeline.js";
 import {
   initializeOfflineSupport,
   retryOfflinePreparation,
@@ -172,6 +172,7 @@ function switchDay(dayKey) {
 }
 
 function switchTab(tab) {
+  cancelCardPress();
   setAdjustMode(false);
   state.activeTab = tab;
   updateNavigation();

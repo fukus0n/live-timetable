@@ -480,6 +480,202 @@ test("閉じたエリアパネルを操作できず、開閉と選択が画面�
   await checkClosedKeyboard(initial);
 });
 
+async function cardPage(t, touch = false) {
+  const data = rangeEvent("card-test");
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.artists.push({ key: "artist-b", name: "2日目の出演者", yomi: "ふつかめ" });
+  data.schedule.day2 = { "main-stage": [{ artistKey: "artist-b", start: "10:00", end: "10:25" }] };
+  const base = await startServer(t, rangeCatalog(data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    serviceWorkers: "block", hasTouch: touch, isMobile: touch, viewport: { width: 375, height: 812 },
+  });
+  page.setDefaultTimeout(10000);
+  await page.goto(base + "?event=card-test");
+  await checkTimetable(page, data);
+  // 入力や画面切替の実行速度に依存せず、500msの前後を検査する。
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  const card = page.locator("#stage-columns .cursor-pointer");
+  const myCard = page.locator("#my-stage-columns .cursor-pointer");
+  const down = async (target = card, edge = false) => {
+    const rect = await target.boundingBox();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + (edge ? rect.height - 2 : rect.height / 2);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    if (edge) await page.mouse.move(x, y + 5);
+  };
+  const stored = () => page.evaluate(() => ({ ...localStorage }));
+  const press = selector => page.locator(selector).press("Enter");
+  const dialogs = () => page.getByRole("dialog").evaluateAll(elements =>
+    elements.map(el => el.querySelector("h2").textContent));
+  return { page, card, myCard, down, stored, press, dialogs };
+}
+
+for (const adjusting of [false, true]) {
+  test(`出演枠の枠外解放と日付切替で旧カードの長押し・★を取り消す（${adjusting ? "調整" : "通常"}）`, async t => {
+    const { page, card, down, stored, press, dialogs } = await cardPage(t);
+    const before = await stored();
+    const results = [];
+    for (const action of ["枠外解放", "枠外解放後に日付変更", "押したまま日付変更"]) {
+      if (adjusting) await press("#schedule-adjust-toggle");
+      if (action === "押したまま日付変更") {
+        await down();
+        await press("#day-day2-btn");
+        await page.mouse.up();
+      } else {
+        await down(card, true);
+        await page.mouse.up();
+        if (action === "枠外解放後に日付変更") await page.locator("#day-day2-btn").click();
+      }
+      assert.match(await card.textContent(), action === "枠外解放" ? /出演者名/ : /2日目の出演者/);
+      await page.clock.fastForward(600);
+      results.push({ action, dialogs: await dialogs(), stored: await stored() });
+      await page.reload();
+      await card.waitFor();
+    }
+    assert.deepEqual(results, results.map(({ action }) => ({ action, dialogs: [], stored: before })));
+    assert.equal(await card.locator(".fa-star").count(), 0);
+  });
+}
+
+test("出演枠の押下中にタブ・表示モード・日付・調整・エリアを切り替えても旧操作が残らない", async t => {
+  const { page, card, myCard, down, stored, press, dialogs } = await cardPage(t);
+  await card.click();
+  const before = await stored();
+  const switchDuringPress = async (target, ...buttons) => {
+    await down(target);
+    for (const selector of buttons) await press(selector);
+    await page.clock.fastForward(600);
+    assert.deepEqual(await dialogs(), [], buttons.join(" → "));
+    await page.mouse.up();
+    assert.deepEqual(await dialogs(), []);
+    assert.deepEqual(await stored(), before);
+  };
+  await switchDuringPress(card, "#tab-list");
+  assert.equal(await card.count(), 1);
+  assert.equal(await card.isVisible(), false);
+  await press("#tab-schedule");
+  await switchDuringPress(card, "#tab-memos", "#tab-schedule");
+  await switchDuringPress(card, "#day-day2-btn", "#day-day1-btn");
+  await switchDuringPress(card, "#schedule-adjust-toggle", "#schedule-adjust-toggle");
+  await switchDuringPress(card, "#schedule-mode-my", "#schedule-mode-all");
+  await press("#filter-toggle");
+  await page.locator("#filter-content").evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  await switchDuringPress(card, "#manual-stage-filters button");
+  assert.equal(await page.locator("#stage-columns > div").count(), 1);
+  await press("#schedule-mode-my");
+  await press("#my-style-grid-btn");
+  await switchDuringPress(myCard, "#my-style-list-btn");
+  assert.equal(await myCard.count(), 1);
+  assert.equal(await myCard.isVisible(), false);
+  await press("#my-style-grid-btn");
+  await switchDuringPress(myCard, "#my-style-list-btn", "#my-style-grid-btn");
+  await switchDuringPress(myCard, "#schedule-mode-all");
+});
+
+test("出演枠の短押しと長押しは全体・調整・マイタイテ表で一度だけ反映する", async t => {
+  const { page, card, myCard, down, stored, press, dialogs } = await cardPage(t);
+  const hold = async (target, expected) => {
+    const before = await stored();
+    await down(target);
+    // 別ポインターの解放は、押下中の操作を確定も中断もしない。
+    await target.dispatchEvent("pointerup", { pointerId: 42 });
+    await page.clock.fastForward(499);
+    assert.deepEqual(await dialogs(), []);
+    await page.clock.fastForward(1);
+    assert.match((await dialogs())[0], expected);
+    await page.mouse.up();
+    assert.match((await dialogs())[0], expected);
+    assert.deepEqual(await stored(), before);
+    await page.getByRole("dialog").locator('button[data-action^="close"]').first().press("Enter");
+    await page.clock.fastForward(200);
+    assert.deepEqual(await dialogs(), []);
+  };
+  const artist = /^出演者名/;
+  await hold(card, artist);
+  await card.click();
+  assert.equal(await card.locator(".fa-star").count(), 1);
+  await press("#schedule-mode-my");
+  await press("#my-style-grid-btn");
+  await hold(myCard, artist);
+  await myCard.click();
+  assert.equal(await myCard.locator(".fa-star").count(), 2);
+  await press("#schedule-mode-all");
+  await press("#day-day2-btn");
+  await press("#schedule-adjust-toggle");
+  const adjustment = /^2日 · メインステージ · 2日目の出演者$/;
+  await hold(card, adjustment);
+  await card.click();
+  assert.match((await dialogs())[0], adjustment);
+  await page.reload();
+  await card.waitFor();
+  assert.equal(await card.locator(".fa-star").count(), 2);
+  assert.deepEqual(await stored(), { "gg_fes_acts_card-test": '{"day1:main-stage:artist-a:10:00":2}' });
+});
+
+test("出演枠の押下中の移動・スクロールで取り消した後にもう一度選択できる", async t => {
+  const { page, card, down, stored, dialogs } = await cardPage(t);
+  const rect = await card.boundingBox();
+  await down();
+  await page.mouse.move(rect.x + rect.width / 2 + 11, rect.y + rect.height / 2);
+  await page.mouse.up();
+  await down();
+  await page.locator("#timeline-scroll-container").evaluate(el => new Promise(resolve => {
+    el.addEventListener("scroll", () => resolve(), { once: true });
+    el.scrollTop = 2;
+  }));
+  await page.clock.fastForward(600);
+  await page.mouse.up();
+  assert.deepEqual(await dialogs(), []);
+  assert.deepEqual(await stored(), {});
+  await card.click();
+  assert.equal(await card.locator(".fa-star").count(), 1);
+});
+
+test("出演枠のタッチでキャンセル・枠外解放・短押し・長押し・スクロールを区別する", async t => {
+  const { page, card, stored, press, dialogs } = await cardPage(t, true);
+  const session = await page.context().newCDPSession(page);
+  const rect = await card.boundingBox();
+  const x = rect.x + rect.width / 2;
+  const y = rect.y + rect.height / 2;
+  const touch = (type, at) => session.send("Input.dispatchTouchEvent", {
+    type, touchPoints: at === undefined ? [] : [{ x, y: at }],
+  });
+  await touch("touchStart", y);
+  await touch("touchCancel");
+  await page.clock.fastForward(600);
+  assert.deepEqual(await dialogs(), []);
+  await touch("touchStart", rect.y + rect.height - 2);
+  await touch("touchMove", rect.y + rect.height + 3);
+  await touch("touchEnd");
+  await page.clock.fastForward(600);
+  assert.deepEqual(await dialogs(), []);
+  assert.deepEqual(await stored(), {});
+  await card.tap();
+  assert.equal(await card.locator(".fa-star").count(), 1);
+  const selected = await stored();
+  await touch("touchStart", y);
+  await page.clock.fastForward(600);
+  await touch("touchEnd");
+  assert.match((await dialogs())[0], /^出演者名/);
+  assert.deepEqual(await stored(), selected);
+  await press("#artist-detail-modal button[aria-label=閉じる]");
+  await page.clock.fastForward(200);
+  await touch("touchStart", y);
+  await touch("touchMove", y - 40);
+  await touch("touchMove", y - 80);
+  await touch("touchEnd");
+  await page.clock.fastForward(600);
+  assert.ok(await page.locator("#timeline-scroll-container").evaluate(el => el.scrollTop > 0));
+  assert.deepEqual(await dialogs(), []);
+  assert.deepEqual(await stored(), selected);
+  await card.tap();
+  assert.equal(await card.locator(".fa-star").count(), 2);
+});
+
 test("取込の同キーに原文があれば、読めない保存値でも置換を確認する", async t => {
   const { page, base } = await rangePage(t, new Map());
   const key = "test-replace";
