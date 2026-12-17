@@ -58,5 +58,4 @@ export function saveImportedEvent(data) {
 
 export function removeImportedEvent(key) {
   localStorage.removeItem(STORAGE_PREFIX + key);
-  localStorage.removeItem(`gg_fes_acts_${key}`);
 }
