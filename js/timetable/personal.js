@@ -1,22 +1,27 @@
-import { pxPerMinute, headerHeight, $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender, showModal, hideModal, isModalOpen } from "./ui.js";
+import { $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender, showModal, hideModal, isModalOpen } from "./ui.js";
 import { state, canSaveSetting, saveSetting, runSettingChange, cancelPendingSettingChange, checkEditingDay } from "./model.js";
 
 let editingManualEntryId = null;
 let editingDayKey = null;
 let currentPersonalEntryMode = "column";
 
-export function renderManualEntryCard(container, entry, lane, laneCount) {
-  const startMin = timeToMinutes(entry.start) - state.startHour * 60;
-  const endMin = timeToMinutes(entry.end) - state.startHour * 60;
+export function renderManualEntryCard(container, entry, { top, height, lane, laneCount }) {
+  // 短いカードでは時刻と名前を同じ行に収める。メモは説明と編集フォームで読める。
+  const compact = height < 44;
+  const layout = compact ? "items-center gap-1 px-1" : "flex-col p-1";
   const card = document.createElement("button");
   card.type = "button";
-  card.className = "absolute left-1 right-1 z-10 flex flex-col overflow-hidden rounded border border-purple-300 bg-purple-50 p-1 text-left text-purple-900 shadow-sm hover:bg-purple-100";
-  card.style.top = `${startMin * pxPerMinute + headerHeight + 2}px`;
-  card.style.height = `${Math.max((endMin - startMin) * pxPerMinute - 4, 18)}px`;
+  card.className = `absolute z-10 flex ${layout} overflow-hidden rounded border border-purple-300 bg-purple-50 text-left text-purple-900 shadow-sm hover:bg-purple-100`;
+  card.style.top = `${top}px`;
+  card.style.height = `${height}px`;
   card.style.left = `calc(${(100 * lane) / laneCount}% + 2px)`;
   card.style.right = `calc(${(100 * (laneCount - lane - 1)) / laneCount}% + 2px)`;
   card.title = `${entry.name} (${entry.start}-${entry.end})${entry.note ? `\n${entry.note}` : ""}\nタップして編集・削除`;
-  card.innerHTML = `<span class="text-[7.5px] font-outfit font-bold text-purple-700">${entry.start}–${entry.end}</span><span class="line-clamp-2 break-words text-[9px] font-black leading-tight">${escapeHtml(entry.name)}</span>${entry.note ? `<span class="line-clamp-2 text-[8px] leading-tight text-purple-700">${escapeHtml(entry.note)}</span>` : ""}`;
+  const nameLayout = compact ? "min-w-0 truncate" : "shrink-0 line-clamp-2 break-words";
+  card.innerHTML = `
+    <span class="shrink-0 text-[7.5px] font-outfit font-bold leading-tight text-purple-700">${entry.start}–${entry.end}</span>
+    <span class="${nameLayout} text-[9px] font-black leading-tight">${escapeHtml(entry.name)}</span>
+    ${!compact && entry.note ? `<span class="line-clamp-2 text-[8px] leading-tight text-purple-700">${escapeHtml(entry.note)}</span>` : ""}`;
   card.onclick = () => openManualEntryForm(entry.id);
   container.appendChild(card);
 }

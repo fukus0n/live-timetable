@@ -235,14 +235,28 @@ export function renderGrid() {
     appendTimelineGridLines(col, totalMinutes, headerHeight);
 
     if (isManualStage) {
+      const inset = 2;
+      // 時刻の範囲と予定名を横並びで読める幅を各レーンに確保する。
+      const minLaneWidth = 104;
+      const axisStart = state.startHour * 60;
       const positions = positionSlots(
-        state.manualEntries.filter(entry => entry.dayKey === state.currentDay),
-        entry => timeToMinutes(entry.start),
-        entry => timeToMinutes(entry.end),
+        state.manualEntries.filter(entry => entry.dayKey === state.currentDay).map(entry => {
+          const startMin = timeToMinutes(entry.start) - axisStart;
+          const endMin = timeToMinutes(entry.end) - axisStart;
+          const height = Math.max((endMin - startMin) * pxPerMinute - 2 * inset, 18);
+          return { entry, startMin, endMin, height };
+        }),
+        ({ startMin }) => startMin,
+        ({ startMin, endMin, height }) => Math.max(endMin, startMin + height / pxPerMinute),
       );
-      positions.forEach(({ item, lane, cluster }) =>
-        renderManualEntryCard(col, item, lane, cluster.count),
-      );
+      let maxLaneCount = 1;
+      positions.forEach(({ item: { entry, startMin, height }, lane, cluster }) => {
+        const top = startMin * pxPerMinute + headerHeight + inset;
+        renderManualEntryCard(col, entry, { top, height, lane, laneCount: cluster.count });
+        gridHeight = Math.max(gridHeight, top + height + inset);
+        maxLaneCount = Math.max(maxLaneCount, cluster.count);
+      });
+      if (maxLaneCount > 1) col.style.minWidth = `${maxLaneCount * minLaneWidth + 1}px`;
       container.appendChild(col);
       return;
     }
