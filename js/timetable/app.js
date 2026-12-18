@@ -91,6 +91,7 @@ function bindControls() {
   $("act-adjustment-modal").querySelector("form").addEventListener("submit", saveActAdjustment);
   document.addEventListener("schedulechange", renderCurrentView);
   document.addEventListener("timechange", () => {
+    renderLegacySelectionNotice();
     updateTimeAxis();
     renderCurrentView();
   });

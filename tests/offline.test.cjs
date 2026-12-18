@@ -647,6 +647,257 @@ test("保留中の旧★が一意になれば現行優先で移行し、日付�
   assert.equal(await page.locator(`#artist-directory [data-act-id="${selectionA}"] .fa-star`).count(), 1);
 });
 
+async function openLegacyActions(page) {
+  const notice = page.locator("#legacy-selection-notice");
+  await notice.locator("summary").click();
+  assert.equal(await notice.locator("li").first().getByRole("button").count(), 3);
+  return notice;
+}
+
+test("旧★の専用操作で指定の候補へ移し、他の保留・未照合・現行★と各画面の表示を保つ", async t => {
+  const data = ambiguousSelectionEvent();
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day2 = data.schedule.day1;
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const keep = { "day1:main-stage:artist-a:17:00": 2, [selectionC]: 1 };
+  const initial = { [legacySelection]: 2, "d2_0_artist-a_112": 1, ...keep };
+  await openSelections(page, base, data, initial);
+  const notice = await openLegacyActions(page);
+  await page.locator("#tab-list").click();
+  await changeSelection(page, selectionA, 1);
+  assert.deepEqual(await savedSelections(page), { ...initial, [selectionA]: 1 });
+  const messages = [];
+  page.on("dialog", dialog => { messages.push(dialog.message()); return dialog.accept(); });
+  await notice.locator("li").first().getByRole("button", { name: "11:02に移す" }).click();
+  await notice.locator("summary").filter({ hasText: "1件" }).waitFor();
+  assert.match(messages[0], /★★[\s\S]*11:02/);
+  assert.match(await notice.locator("li").innerText(), /2日/);
+  const moved = { ...keep, [selectionA]: 1, [selectionB]: 2 };
+  assert.deepEqual(await savedSelections(page), { ...moved, "d2_0_artist-a_112": 1 });
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 3枠");
+  assert.equal(await page.locator(`#artist-directory [data-act-id="${selectionB}"] .fa-star`).count(), 2);
+  await page.locator("#artist-directory").getByText("出演者名", { exact: true }).click();
+  assert.equal(await page.locator("#modal-schedule-list > div").filter({ hasText: "11:02" }).locator(".fa-star").count(), 2);
+  await page.locator("#artist-detail-modal button[aria-label=閉じる]").click();
+  await page.locator("#tab-schedule").click();
+  assert.equal(await page.locator("#stage-columns .fa-star").count(), 4);
+  await page.locator("#schedule-mode-my").click();
+  assert.equal(await page.locator(`#my-schedule-list [data-act-id="${selectionB}"] .fa-star`).count(), 2);
+  await page.locator("#my-style-grid-btn").click();
+  assert.equal(await page.locator("#my-stage-columns .fa-star").count(), 4);
+  await notice.getByRole("button", { name: "旧★を解除" }).click();
+  await notice.waitFor({ state: "hidden" });
+  assert.deepEqual(await savedSelections(page), moved);
+  assert.equal(await page.locator("#my-stage-columns .fa-star").count(), 4);
+});
+
+test("旧★の専用操作は同名の出演者を案内と確認で区別し、選んだ旧★だけを移動・解除する", async t => {
+  const data = ambiguousSelectionEvent();
+  data.artists[0].note = "Member A";
+  data.artists.push({ ...data.artists[0], key: "artist-b", note: "Member B" });
+  const slots = data.schedule.day1["main-stage"];
+  slots.unshift(...slots.map(slot => ({ ...slot, artistKey: "artist-b" })));
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  await page.setViewportSize({ width: 375, height: 667 });
+  const legacyB = "d1_0_artist-b_112";
+  const messages = [];
+  page.on("dialog", dialog => { messages.push(dialog.message()); return dialog.accept(); });
+  for (const [target, other, action, expected] of [
+    ["Member A", "Member B", "11:02に移す", { [legacyB]: 2, [selectionB]: 2 }],
+    ["Member B", "Member A", "旧★を解除", { [legacySelection]: 2 }],
+  ]) {
+    await openSelections(page, base, data, { [legacySelection]: 2, [legacyB]: 2 });
+    const rows = (await openLegacyActions(page)).locator("li");
+    const row = rows.filter({ hasText: target });
+    assert.equal(await row.count(), 1);
+    assert.equal(await rows.filter({ hasText: other }).count(), 1);
+    await row.getByRole("button", { name: action }).click();
+    await row.waitFor({ state: "detached" });
+    const message = messages.pop();
+    assert.ok(message.includes(target) && !message.includes(other));
+    assert.deepEqual(await savedSelections(page), expected);
+    await openSelections(page, base, data);
+    await openLegacyActions(page);
+    assert.ok((await rows.innerText()).includes(other));
+    assert.deepEqual(await savedSelections(page), expected);
+  }
+});
+
+test("旧★の専用操作は日付・ステージ名・出演者名と備考が同じでもキーで保留対象を区別する", async t => {
+  const data = ambiguousSelectionEvent();
+  data.artists.push({ ...data.artists[0], key: "artist-b" });
+  data.stages.push({ ...data.stages[0], key: "sub" });
+  data.event.days.push({ ...data.event.days[0], key: "day2" });
+  const slots = data.schedule.day1["main-stage"];
+  data.schedule.day1.sub = slots;
+  data.schedule.day2 = { "main-stage": slots };
+  slots.push(...slots.map(slot => ({ ...slot, artistKey: "artist-b" })));
+  slots.push({ artistKey: "artist-a", start: "01:13", end: "01:33" },
+    { artistKey: "artist-a", start: "11:03", end: "11:23" });
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const keep = { "d1_0_artist-b_112": 2, "d1_1_artist-a_112": 2, "d2_0_artist-a_112": 2, "d1_0_artist-a_113": 2 };
+  await openSelections(page, base, data, { [legacySelection]: 2, ...keep });
+  const rows = (await openLegacyActions(page)).locator("li");
+  assert.equal(new Set(await rows.allInnerTexts()).size, 5);
+  const target = rows.filter({ hasText: "day1" }).filter({ hasText: "main-stage" })
+    .filter({ hasText: "artist-a" }).filter({ hasText: "01:12" });
+  let message;
+  page.once("dialog", dialog => { message = dialog.message(); return dialog.accept(); });
+  await target.getByRole("button", { name: "旧★を解除" }).click();
+  await target.waitFor({ state: "detached" });
+  for (const label of ["day1", "main-stage", "artist-a", "01:12", "11:02"]) assert.ok(message.includes(label), label);
+  assert.deepEqual(await savedSelections(page), keep);
+  await openSelections(page, base, data);
+  await openLegacyActions(page);
+  assert.equal(await target.count(), 0);
+  assert.equal(new Set(await rows.allInnerTexts()).size, 4);
+});
+
+test("旧★の専用操作は空白を含むステージ名と出演者名を別行に示し、掲載順によらず同じ対象を選べる", async t => {
+  const data = ambiguousSelectionEvent();
+  data.stages[0].name = "BLUE";
+  data.stages.push({ ...data.stages[0], key: "sky", name: "BLUE SKY" });
+  data.artists = [{ key: "artist-a", name: "SKY BAND" }, { key: "artist-b", name: "BAND" }];
+  const slots = data.schedule.day1["main-stage"];
+  const sky = slots.map(slot => ({ ...slot, artistKey: "artist-b" }));
+  const overrides = rangeCatalog(data);
+  const { page, base } = await rangePage(t, overrides);
+  await page.setViewportSize({ width: 375, height: 667 });
+  const legacyB = "d1_1_artist-b_112";
+  const a = "ステージ BLUE\n出演者 SKY BAND";
+  const b = "ステージ BLUE SKY\n出演者 BAND";
+  for (const reverse of [false, true]) {
+    data.schedule.day1 = reverse ? { sky, "main-stage": slots } : { "main-stage": slots, sky };
+    overrides.set("data/selection.json", JSON.stringify(data));
+    await openSelections(page, base, data, { [legacySelection]: 2, [legacyB]: 2 });
+    const notice = await openLegacyActions(page);
+    const rows = notice.locator("li");
+    const labels = await rows.allInnerTexts();
+    assert.equal(new Set(labels).size, 2);
+    const index = labels.findIndex(label => label.includes(a));
+    assert.ok(index >= 0 && labels[1 - index].includes(b));
+    const action = reverse ? "旧★を解除" : "11:02に移す";
+    let message;
+    page.once("dialog", dialog => { message = dialog.message(); return dialog.dismiss(); });
+    await rows.nth(1 - index).getByRole("button", { name: action }).click();
+    assert.ok(message.includes(b) && !message.includes(a));
+    page.once("dialog", dialog => { message = dialog.message(); return dialog.accept(); });
+    await rows.nth(index).getByRole("button", { name: action }).click();
+    await notice.locator("summary").filter({ hasText: "1件" }).waitFor();
+    assert.ok(message.includes(a) && !message.includes(b));
+    const expected = reverse ? { [legacyB]: 2 } : { [legacyB]: 2, [selectionB]: 2 };
+    assert.deepEqual(await savedSelections(page), expected);
+    await openSelections(page, base, data);
+    await openLegacyActions(page);
+    assert.ok((await rows.innerText()).includes(b));
+    assert.deepEqual(await savedSelections(page), expected);
+  }
+});
+
+test("旧★の専用操作は空白を整えキーを添えた表示が別の名称と重なっても旧IDで区別できる", async t => {
+  const data = ambiguousSelectionEvent();
+  data.artists = [
+    { key: "artist-a", name: "SKY\n BAND" },
+    { key: "artist-b", name: "SKY BAND" },
+    { key: "artist-c", name: "SKY BAND［artist-a］" },
+  ];
+  const slots = data.schedule.day1["main-stage"];
+  slots.push(...slots.map(slot => ({ ...slot, artistKey: "artist-c" })));
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const legacyC = "d1_0_artist-c_112";
+  const saved = { [legacySelection]: 2, [legacyC]: 2 };
+  await openSelections(page, base, data, saved);
+  const rows = (await openLegacyActions(page)).locator("li");
+  assert.equal(new Set(await rows.allInnerTexts()).size, 2);
+  const messages = [];
+  page.on("dialog", dialog => { messages.push(dialog.message()); return dialog.dismiss(); });
+  for (const id of Object.keys(saved)) {
+    const row = rows.filter({ hasText: id });
+    const label = `出演者 SKY BAND［artist-a］\n旧ID ${id}\n`;
+    assert.ok((await row.innerText()).includes(label));
+    for (const action of ["11:02に移す", "旧★を解除"]) {
+      await row.getByRole("button", { name: action }).click();
+      assert.ok(messages.pop().includes(label));
+    }
+  }
+  assert.deepEqual(await savedSelections(page), saved);
+});
+
+test("旧★の専用操作で高い方の段階を残し、解除・移動後に版を往復しても旧★を復活させない", async t => {
+  const data = ambiguousSelectionEvent();
+  const unique = selectionEvent("元版");
+  const overrides = rangeCatalog(data);
+  const { page, base } = await rangePage(t, overrides);
+  page.on("dialog", dialog => dialog.accept());
+  for (const [saved, action, expected] of [
+    [{ [legacySelection]: 1 }, "11:02に移す", { [selectionB]: 1 }],
+    [{ [legacySelection]: 2, [selectionB]: 1 }, "11:02に移す", { [selectionB]: 2 }],
+    [{ [legacySelection]: 1, [selectionA]: 1, [selectionB]: 2 }, "11:02に移す", { [selectionA]: 1, [selectionB]: 2 }],
+    [{ [legacySelection]: 2, [selectionB]: 1 }, "旧★を解除", { [selectionB]: 1 }],
+  ]) {
+    await openSelections(page, base, data, saved);
+    const notice = await openLegacyActions(page);
+    await notice.getByRole("button", { name: action }).click();
+    await notice.waitFor({ state: "hidden" });
+    for (const version of [data, unique, data]) {
+      overrides.set("data/selection.json", JSON.stringify(version));
+      await openSelections(page, base, version);
+      assert.deepEqual(await savedSelections(page), expected);
+      assert.equal(await notice.isVisible(), false);
+      assert.equal(await page.locator("#stage-columns .fa-star").count(),
+        (expected[selectionA] || 0) + (version === data ? expected[selectionB] : 0));
+    }
+  }
+});
+
+test("旧★の専用操作は全候補中止中の移動を拒み、取消・書込失敗後も保留して再試行できる", async t => {
+  const data = ambiguousSelectionEvent();
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const initial = { [legacySelection]: 2, [selectionA]: 1 };
+  await page.evaluate(() => localStorage.morimori_adjustments_selection = JSON.stringify({
+    acts: {}, stages: { "day1:main-stage": { cancelled: true } },
+  }));
+  await openSelections(page, base, data, initial);
+  const notice = await openLegacyActions(page);
+  assert.equal(await notice.locator("button:disabled").count(), 2);
+  await page.locator("#tab-list").click();
+  await changeSelection(page, selectionA, 0);
+  const pending = { [legacySelection]: 2 };
+  assert.deepEqual(await savedSelections(page), pending);
+  page.once("dialog", dialog => dialog.dismiss());
+  await notice.getByRole("button", { name: "旧★を解除" }).click();
+  await openSelections(page, base, data);
+  await openLegacyActions(page);
+  assert.deepEqual(await savedSelections(page), pending);
+  await page.locator("#schedule-adjust-toggle").click();
+  await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  await page.locator('[data-action="toggleStageCancellation"]').click();
+  await page.locator('button[data-action="closeStageAdjustment"]').click();
+  const move = notice.getByRole("button", { name: "01:12に移す" });
+  await move.waitFor();
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    window.selectionWrites = [];
+    Storage.prototype.setItem = function (name, value) {
+      if (name === "gg_fes_acts_selection" && selectionWrites.push(value) === 1) {
+        throw new DOMException("test", "QuotaExceededError");
+      }
+      return original.call(this, name, value);
+    };
+  });
+  page.on("dialog", dialog => dialog.accept());
+  await move.click();
+  await page.locator("#alert-text").filter({ hasText: "空き容量" }).waitFor();
+  assert.deepEqual(await savedSelections(page), pending);
+  assert.ok(await move.isVisible());
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 0枠");
+  await move.click();
+  await notice.waitFor({ state: "hidden" });
+  const moved = { [selectionA]: 2 };
+  assert.deepEqual(await savedSelections(page), moved);
+  assert.deepEqual(await page.evaluate(() => selectionWrites.map(value => JSON.parse(value))), [moved, moved]);
+});
+
 test("閉じたエリアパネルを操作できず、開閉と選択が画面を往復しても揃う", async t => {
   const data = rangeEvent("area-test");
   data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
@@ -4106,10 +4357,14 @@ test("同キー保護は取込表示後に収録された場合も4設定を守�
   await checkStorage(page, originalRaw);
 });
 
-async function delayedSettingPage(t) {
+async function delayedSettingPage(t, withLegacySelection = false) {
   const data = rangeEvent("pending");
   const slots = data.schedule.day1["main-stage"];
   slots.push({ ...slots[0], start: "11:00", end: "11:25" });
+  if (withLegacySelection) {
+    data.event.timeRange = { start: "01:00", end: "22:00" };
+    slots.unshift({ ...slots[0], start: "01:10", end: "01:30" });
+  }
   data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
   data.schedule.day2 = data.schedule.day1;
   const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("builtin")));
@@ -4120,10 +4375,13 @@ async function delayedSettingPage(t) {
     else localStorage.setItem("morimori.custom-event.pending", value);
   }, value);
   await other.goto(base + "events.html");
+  if (withLegacySelection) {
+    await other.evaluate(() => localStorage.gg_fes_acts_pending = JSON.stringify({ "d1_0_artist-a_110": 2 }));
+  }
   await setImport(raw);
   for (const tab of [page, other]) {
     await tab.goto(base + "?event=pending");
-    await checkTimetable(tab, data);
+    await checkTimetable(tab, data, withLegacySelection ? 60 : 600);
   }
   // JSON応答を操作ごとに保留し、解放順と別タブの先行保存を制御する。
   await page.evaluate(() => {
@@ -4144,6 +4402,46 @@ async function delayedSettingPage(t) {
   const acts = page.locator("#stage-columns .cursor-pointer");
   return { page, other, acts, raw, setImport, stored, release };
 }
+
+test("旧★の専用操作の確認中に表示変更・取込置換・別タブ保存があれば保留し、再読込後の値で移す", async t => {
+  const { page, other, raw, setImport, stored, release } = await delayedSettingPage(t, true);
+  const notice = await openLegacyActions(page);
+  const move = notice.getByRole("button", { name: "01:10に移す" });
+  const initial = await stored();
+  const alert = page.locator("#alert-text");
+  page.on("dialog", dialog => dialog.accept());
+  await move.click();
+  await page.waitForFunction(() => pending.length === 1);
+  await page.locator("#tab-list").click();
+  await page.locator("#tab-schedule").click();
+  await release();
+  assert.deepEqual(await stored(), initial);
+  assert.ok(await move.isVisible());
+  assert.doesNotMatch(await alert.textContent(), /移しました/);
+  await notice.getByRole("button", { name: "旧★を解除" }).click();
+  await setImport(raw + " ");
+  await release();
+  assert.match(await alert.textContent(), /取込データ.*変更/);
+  assert.ok(await move.isVisible());
+  assert.equal((await stored()).gg_fes_acts_pending, initial.gg_fes_acts_pending);
+  await setImport(raw);
+  await move.click();
+  await other.locator("#stage-columns .cursor-pointer").nth(1).click();
+  await other.locator("#stage-columns .fa-star").waitFor();
+  const latest = await stored();
+  await release();
+  assert.match(await alert.textContent(), /別のタブ.*再読み込み/);
+  assert.ok(await move.isVisible());
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 0枠");
+  assert.deepEqual(await stored(), latest);
+  await page.reload();
+  await openLegacyActions(page);
+  await move.click();
+  await notice.waitFor({ state: "hidden" });
+  assert.deepEqual(JSON.parse((await stored()).gg_fes_acts_pending), {
+    [selectionC]: 1, "day1:main-stage:artist-a:01:10": 2,
+  });
+});
 
 test("同キー保護の待機中は取込原文の置換・消失と別タブの先行保存を見逃さない", async t => {
   const { page, other, acts, raw, setImport, stored, release } = await delayedSettingPage(t);
