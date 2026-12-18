@@ -1080,6 +1080,110 @@ for (const adjusting of [false, true]) {
   });
 }
 
+test("狭幅のエリア矢印・現在時刻・スライダーをそれぞれ座標で操作できる", async t => {
+  const base = await startServer(t, new Map());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  for (const key of ["tif-2016", "ggf-2026"]) {
+    await t.test(key, async t => {
+      const page = await browser.newPage({
+        serviceWorkers: "block", hasTouch: true, isMobile: true, timezoneId: "Asia/Tokyo",
+        viewport: { width: 320, height: 640 },
+      });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(new Date("2026-01-01T12:34:00+09:00"));
+      await page.goto(base + `?event=${key}`);
+      await page.locator("#data-load-error").waitFor({ state: "hidden" });
+      await page.evaluate(() => document.fonts.ready);
+
+      const area = page.locator("#filter-toggle");
+      const chevron = page.locator("#filter-chevron");
+      const panel = page.locator("#filter-content");
+      const count = page.locator("#filter-summary-count");
+      const clock = page.locator("#realtime-btn");
+      const clockText = page.locator("#realtime-btn-text");
+      const slider = page.locator("#time-slider");
+      const time = page.locator("#simulation-time-display");
+
+      const tap = async (control, target, fraction = 0.5) => {
+        const box = await target.boundingBox();
+        const x = box.x + box.width * fraction;
+        const y = box.y + box.height / 2;
+        const hit = await control.evaluate((el, [x, y]) => {
+          const target = document.elementFromPoint(x, y);
+          return { matches: el.contains(target), id: target?.closest("button, input")?.id };
+        }, [x, y]);
+        await page.touchscreen.tap(x, y);
+        return hit;
+      };
+      const checkLayout = async width => {
+        const boxes = await Promise.all([area, clock, slider, time].map(control => control.boundingBox()));
+        assert.ok(boxes.every(box => box.width > 0 && box.x >= 0 && box.x + box.width <= width), `${width}pxの操作領域`);
+        for (const [index, first] of boxes.entries()) {
+          for (const second of boxes.slice(index + 1)) {
+            assert.ok(first.x + first.width <= second.x || first.y + first.height <= second.y,
+              `${width}pxの操作領域が重ならない`);
+          }
+        }
+        if (width === 1024) assert.ok(Math.abs(boxes[0].y - boxes[1].y) < boxes[0].height, "広幅では同じ行");
+        await panel.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+        const table = await page.locator("#timeline-scroll-container").boundingBox();
+        assert.ok(table.height > 22 && table.y + table.height <= 640, `${width}pxの全体表が表示される`);
+      };
+
+      let changedCount;
+      for (const [index, width] of [320, 340, 360, 1024, 320].entries()) {
+        await page.setViewportSize({ width, height: 640 });
+        const previousTime = await time.textContent();
+        const areaHit = await tap(area, chevron);
+        assert.deepEqual({
+          hit: areaHit.id,
+          expanded: await area.getAttribute("aria-expanded"),
+          mode: await clockText.textContent(),
+          time: await time.textContent(),
+        }, { hit: "filter-toggle", expanded: "true", mode: "現在時刻", time: previousTime }, `${width}pxのエリア矢印`);
+
+        if (index === 0) {
+          const selected = await count.textContent();
+          await panel.locator("#live-stage-filters button").first().tap();
+          changedCount = await count.textContent();
+          assert.notEqual(changedCount, selected);
+        }
+        assert.equal(await count.textContent(), changedCount);
+        await checkLayout(width);
+
+        assert.equal((await tap(clock, clock)).matches, true, `${width}pxの現在時刻ボタン`);
+        assert.equal(await clockText.textContent(), "同期中");
+        assert.equal(await time.textContent(), "12:34");
+        assert.equal(await area.getAttribute("aria-expanded"), "true");
+        await checkLayout(width);
+
+        assert.equal((await tap(area, chevron)).matches, true, `${width}pxの同期中のエリア矢印`);
+        assert.equal(await area.getAttribute("aria-expanded"), "false");
+        assert.equal(await clockText.textContent(), "同期中");
+        assert.equal(await time.textContent(), "12:34");
+
+        if (index === 0) {
+          assert.equal((await tap(clock, clock)).matches, true, "同期中の現在時刻ボタン");
+          assert.equal(await clockText.textContent(), "現在時刻");
+          assert.equal(await time.textContent(), "12:34");
+          assert.equal(await area.getAttribute("aria-expanded"), "false");
+          assert.equal((await tap(clock, clock)).matches, true, "解除後の現在時刻ボタン");
+          assert.equal(await clockText.textContent(), "同期中");
+        }
+        assert.equal((await tap(slider, slider, 0.85)).matches, true, `${width}pxのスライダー`);
+        assert.equal(await clockText.textContent(), "現在時刻");
+        assert.equal(await area.getAttribute("aria-expanded"), "false");
+        const minute = Number(await slider.inputValue());
+        assert.notEqual(minute, 12 * 60 + 34);
+        const expected = [Math.floor(minute / 60), minute % 60].map(value => String(value).padStart(2, "0")).join(":");
+        assert.equal(await time.textContent(), expected);
+      }
+    });
+  }
+});
+
 test("出演枠の押下中にタブ・表示モード・日付・調整・エリアを切り替えても旧操作が残らない", async t => {
   const { page, card, myCard, down, stored, press, dialogs } = await cardPage(t);
   await card.click();
