@@ -1256,6 +1256,120 @@ test("同期スクロールの予約は解除・離脱・置き換えで取り�
   }
 });
 
+test("時間軸変更は直ちに同期し、手動時刻は範囲内に保つ", async t => {
+  const data = rangeEvent("clock-axis", { start: "10:00", end: "22:00" });
+  const base = await startServer(t, rangeCatalog(data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  async function open(t) {
+    const page = await browser.newPage({
+      serviceWorkers: "block", timezoneId: "Asia/Tokyo", viewport: { width: 390, height: 650 },
+    });
+    t.after(() => page.close());
+    page.setDefaultTimeout(10000);
+    await page.goto(base + "?event=clock-axis");
+    await checkTimetable(page, data);
+    await page.clock.install({ time: new Date("2026-01-01T09:29:00+09:00") });
+    await page.clock.pauseAt(new Date("2026-01-01T09:30:00+09:00"));
+
+    const edit = () => page.locator("#stage-columns .cursor-pointer").first().click();
+    const realtime = page.locator("#realtime-btn");
+    const slider = page.locator("#time-slider");
+    const adjust = page.locator("#act-adjustment-modal");
+    await page.locator("#schedule-adjust-toggle").click();
+
+    async function moveEarly() {
+      await edit();
+      await adjust.locator("#act-adjustment-start").fill("08:30");
+      await adjust.locator("#act-adjustment-end").fill("08:55");
+      await adjust.locator('[type="submit"]').click();
+    }
+    async function clear() {
+      await edit();
+      await adjust.locator('[data-action="clearActAdjustment"]').click();
+    }
+    async function check(expected) {
+      assert.deepEqual(await page.evaluate(() => {
+        const slider = document.getElementById("time-slider");
+        const badge = document.getElementById("simulation-time-display");
+        return {
+          min: Number(slider.min), value: Number(slider.value), time: badge.textContent,
+          purple: badge.classList.contains("text-purple-600"), gray: badge.classList.contains("text-slate-400"),
+          allTop: document.getElementById("current-time-line").style.top,
+          myTop: document.getElementById("my-current-time-line").style.top,
+        };
+      }), expected);
+    }
+    return { page, realtime, slider, moveEarly, clear, check };
+  }
+
+  const atLowerBound = { min: 600, value: 600, time: "10:00", purple: false, gray: true, allTop: "22px", myTop: "0px" };
+  const atCurrentTime = { min: 480, value: 570, time: "09:30", purple: true, gray: false, allTop: "238px", myTop: "216px" };
+
+  await t.test("同期中の拡張直後に現在時刻を表示し、解除後もその分を保つ", async t => {
+    const { page, realtime, moveEarly, check } = await open(t);
+    await realtime.click();
+    await check(atLowerBound);
+    await moveEarly();
+    await check(atCurrentTime);
+    await realtime.click();
+    await page.clock.runFor(1100);
+    assert.equal(await page.locator("#realtime-btn-text").textContent(), "現在時刻");
+    await check(atCurrentTime);
+  });
+
+  await t.test("同期中の縮小直後に端点と色を更新し、開始時の副作用を繰り返さない", async t => {
+    const { page, realtime, moveEarly, clear, check } = await open(t);
+    await moveEarly();
+    await realtime.click();
+    await check(atCurrentTime);
+    await page.clock.runFor(200); // 同期開始時のスクロール予約だけを消化する。
+
+    await page.evaluate(() => {
+      const effects = window.axisChangeEffects = { intervals: 0, scrolls: 0, toasts: [] };
+      const { setInterval } = window;
+      window.setInterval = (fn, delay, ...args) => {
+        effects.intervals++;
+        return setInterval(fn, delay, ...args);
+      };
+      for (const id of ["timeline-scroll-container", "my-grid-scroll-container"]) {
+        const container = document.getElementById(id);
+        const scrollTo = container.scrollTo.bind(container);
+        container.scrollTo = (...args) => {
+          effects.scrolls++;
+          scrollTo(...args);
+        };
+      }
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) effects.toasts.push(node.textContent);
+        }
+      });
+      observer.observe(document.getElementById("alert-text"), { childList: true });
+    });
+
+    await clear();
+    await check(atLowerBound);
+    await page.clock.runFor(300); // 新規のスクロール予約があれば実行されるが、同期周期には達しない。
+    assert.equal(await page.locator("#realtime-btn-text").textContent(), "同期中");
+    assert.deepEqual(await page.evaluate(() => window.axisChangeEffects), {
+      intervals: 0, scrolls: 0, toasts: ["出演枠の個別調整を解除しました"],
+    });
+  });
+
+  await t.test("手動時は拡張前の分を保ち、縮小で範囲外なら端点に収める", async t => {
+    const { slider, moveEarly, clear, check } = await open(t);
+    await slider.press("Home");
+    await moveEarly();
+    await check({ ...atCurrentTime, value: 600, time: "10:00", allTop: "310px", myTop: "288px" });
+    await slider.press("Home");
+    assert.equal(await slider.inputValue(), "480");
+    await clear();
+    await check({ ...atLowerBound, purple: true, gray: false });
+  });
+});
+
 test("収録GGFの9件重複は各出演者を判別して選べ、スクロール後も見出しと時間軸が固定される", async t => {
   const base = await startServer(t, new Map());
   const browser = await chromium.launch();

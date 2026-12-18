@@ -29,6 +29,7 @@ import {
   toggleRealtimeMode,
   cancelRealtimeScroll,
   scheduleRealtimeScroll,
+  syncWithRealTime,
 } from "./clock.js";
 import { cancelCardPress, createTimeAxis, renderGrid, renderMySchedule } from "./timeline.js";
 import {
@@ -99,6 +100,10 @@ function updateTimeAxis() {
   const slider = $("time-slider");
   slider.min = state.startHour * 60;
   slider.max = Math.min(1439, state.endHour * 60);
+  if (state.isRealtimeMode) {
+    syncWithRealTime();
+    return;
+  }
   slider.value = state.simulationMinutes;
   updateSimulationTime(slider.value);
 }
