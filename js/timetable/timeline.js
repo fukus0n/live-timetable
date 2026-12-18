@@ -206,7 +206,7 @@ export function renderGrid() {
       };
       header.appendChild(addButton);
     } else {
-      header.innerHTML = `<div class="min-w-0 truncate text-[9px] font-black tracking-tight leading-none">${stageIsCancelled ? "中止 " : icon} ${stage.name.replace(" STAGE", "")}</div>`;
+      header.innerHTML = `<div class="min-w-0 truncate text-[9px] font-black tracking-tight leading-none">${stageIsCancelled ? "中止 " : icon} ${escapeHtml(stage.name.replace(" STAGE", ""))}</div>`;
       if (state.isScheduleAdjustMode) {
         header.onclick = () => openStageAdjustment(stage.id);
         const adjustButton = document.createElement("button");
@@ -264,7 +264,7 @@ export function renderGrid() {
     positions.forEach(({ item: { act, height }, lane, cluster }) => {
       const duration = act.endMin - act.startMin;
       const level = state.selectedActMap.get(act.id) || 0;
-      const name = state.artists.get(act.groupId).name;
+      const name = escapeHtml(state.artists.get(act.groupId).name);
 
       const card = createScheduleCardShell(act, stage, level, false, height);
       gridHeight = Math.max(gridHeight, act.startMin * pxPerMinute + headerHeight + height + 2 * actCardInset);
@@ -378,7 +378,8 @@ function renderMyGrid(myActs) {
       const stage = state.stages[act.stageId];
       const level = state.selectedActMap.get(act.id);
       const status = act.isCancelled ? "【中止】" : act.isTimeAdjusted ? "【変更】" : "";
-      const name = state.artists.get(act.groupId).name;
+      const name = escapeHtml(state.artists.get(act.groupId).name);
+      const stageName = escapeHtml(stage.name.replace(" STAGE", ""));
 
       const card = createScheduleCardShell(act, stage, level, true, height);
       gridHeight = Math.max(gridHeight, act.startMin * pxPerMinute + height + 2 * actCardInset);
@@ -399,7 +400,7 @@ function renderMyGrid(myActs) {
         card.innerHTML = `
           <div class="flex items-start justify-between gap-0.5 shrink-0">
             <span class="shrink-0 truncate text-[7.5px] font-outfit font-black ${stage.text} opacity-80">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span>
-            <span class="min-w-0 truncate text-[7px] font-black px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase scale-85 origin-right">${icon}${stage.name.replace(" STAGE", "")}</span>
+            <span class="min-w-0 truncate text-[7px] font-black px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase scale-85 origin-right">${icon}${stageName}</span>
           </div>
           <div class="text-[9.5px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${stage.text} font-black"><span class="inline-flex mr-0.5">${starsHtml}</span>${status}${name}</div>`;
       } else {
@@ -407,7 +408,7 @@ function renderMyGrid(myActs) {
         card.innerHTML = `
           <div class="flex items-center gap-0.5 shrink-0 ${stage.text}">
             <span class="flex shrink-0 text-[7.5px] leading-tight font-outfit font-bold opacity-80"><span>${formatTime(act.sh, act.sm)}</span>-<span>${formatTime(act.eh, act.em)}</span></span>
-            <span class="min-w-0 flex-1 truncate text-[7px] leading-none font-bold px-1 rounded bg-white/70 border border-slate-200/20 uppercase">${icon}${stage.name.replace(" STAGE", "")}</span>
+            <span class="min-w-0 flex-1 truncate text-[7px] leading-none font-bold px-1 rounded bg-white/70 border border-slate-200/20 uppercase">${icon}${stageName}</span>
             <span class="flex shrink-0">${starsSmall}</span>
           </div>
           <div class="short-act-name flex items-start text-[8px] tracking-tight font-black ${stage.text}">
@@ -454,7 +455,7 @@ export function renderMySchedule() {
     const stage = state.stages[act.stageId];
     const level = state.selectedActMap.get(act.id);
     const artist = state.artists.get(act.groupId);
-    const name = artist.name;
+    const name = escapeHtml(artist.name);
     const noteHTML = artist.note
       ? `<div class="mt-0.5 line-clamp-2 text-[9px] leading-tight text-slate-500">${escapeHtml(artist.note)}</div>`
       : "";
@@ -482,7 +483,7 @@ export function renderMySchedule() {
       <div class="h-6 w-1 rounded-full ${stage.accent}"></div>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-1.5 flex-wrap">
-          <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white uppercase">${icon} ${stage.name.replace(" STAGE", "")}</span>
+          <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white uppercase">${icon} ${escapeHtml(stage.name.replace(" STAGE", ""))}</span>
           ${act.isCancelled ? '<span class="text-[8px] bg-slate-100 text-slate-600 font-bold px-1.5 py-0.5 rounded">中止</span>' : act.isTimeAdjusted ? '<span class="text-[8px] bg-amber-50 text-amber-700 font-bold px-1.5 py-0.5 rounded">変更</span>' : ""}
           ${isConflict ? '<span class="text-[8px] bg-rose-50 text-rose-600 font-bold px-1.5 py-0.5 rounded border border-rose-100"><i class="fa-solid fa-triangle-exclamation mr-0.5"></i>重複</span>' : ""}
         </div>

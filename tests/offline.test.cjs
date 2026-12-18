@@ -1995,6 +1995,121 @@ async function checkClockScroll(t, page, { lineTop, move, my = false, edge, hori
   assert.ok(Math.abs(top - expected) <= 1, `移動後 ${top}px、期待値 ${expected}px`);
 }
 
+test("マイタイテのリストと両表は名称中の文字参照を原文どおり表示する", async t => {
+  const data = rangeEvent("literal-names", null);
+  const note = "LOVE&notte";
+  const stageName = "MUSIC&copycat";
+  data.stages[0].name = stageName + " STAGE";
+  const slots = [
+    { key: "entity-prefix", name: "LOVE&notte", start: "10:00", end: "10:25", shownStart: "10:01", status: "変更" },
+    { key: "real-symbol", name: "LOVE¬te", start: "11:00", end: "11:15", shownStart: "11:00", status: "中止", short: true },
+    { key: "plain-amp", name: "A&B", start: "12:00", end: "12:25", shownStart: "12:00", status: "" },
+    { key: "literal-entity", name: "&amp;", start: "13:00", end: "13:15", shownStart: "13:00", status: "", short: true },
+  ];
+  data.artists = slots.map(({ key, name }) => ({ key, name, note }));
+  data.schedule.day1["main-stage"] = slots.map(({ key, start, end }) => ({ artistKey: key, start, end }));
+  assert.deepEqual(EventValidation.validate(data), []);
+
+  const { page } = await rangePage(t, new Map());
+  await importEvent(page, data);
+  await page.locator("#imported-events article").filter({ hasText: data.event.name }).getByText("タイテを開く").click();
+  await checkTimetable(page, data);
+
+  const readStorage = key => page.evaluate(key => localStorage.getItem(key), key);
+  const checkJson = async () => assert.equal(await readStorage("morimori.custom-event.literal-names"), JSON.stringify(data));
+  await checkJson();
+  const card = (columns, name) => page.locator(`#${columns} [title^="${name}（"]`);
+  const slotId = ({ key, start }) => `day1:main-stage:${key}:${start}`;
+  const selections = {};
+  const checkSelections = async () =>
+    assert.deepEqual(JSON.parse(await readStorage("gg_fes_acts_literal-names")), selections);
+  const changeSelection = async (target, slot, level) => {
+    await target.click();
+    await page.waitForFunction(([id, level]) =>
+      JSON.parse(localStorage.getItem("gg_fes_acts_literal-names"))?.[id] === level, [slotId(slot), level]);
+    selections[slotId(slot)] = level;
+    await checkSelections();
+  };
+  for (const slot of slots) await changeSelection(card("stage-columns", slot.name), slot, 1);
+
+  await page.evaluate(() => {
+    localStorage.setItem("morimori_adjustments_literal-names", JSON.stringify({
+      acts: {
+        "day1:main-stage:entity-prefix:10:0:10:25": { startOffset: 1 },
+        "day1:main-stage:real-symbol:11:0:11:15": { cancelled: true },
+      },
+      stages: {},
+    }));
+  });
+  await page.reload();
+  await checkTimetable(page, data);
+
+  const click = selector => page.locator(selector).click();
+  const checkStage = async (label, expected, uppercase) => {
+    assert.equal(await label.textContent(), expected);
+    if (uppercase) assert.equal(await label.evaluate(el => getComputedStyle(el).textTransform), "uppercase");
+  };
+  const checkTitle = async (entry, { name, shownStart, end, status }) => {
+    const titleStatus = status === "変更" ? `\n変更後: ${shownStart}-${end}` : status === "中止" ? "\n中止" : "";
+    assert.equal(await entry.getAttribute("title"), `${name}（${note}）${titleStatus}`);
+  };
+  const checkAll = async adjusting => {
+    const header = page.locator("#stage-columns .stage-header-sticky").first();
+    await checkStage(header.locator(":scope > div"), "🎤 " + stageName, false);
+    assert.equal(await header.getByRole("button", { name: "調整" }).count(), Number(adjusting));
+    for (const slot of slots) {
+      const { name, shownStart, end, status, short } = slot;
+      const entry = card("stage-columns", name);
+      assert.equal(await entry.locator(".short-act-name").count(), Number(Boolean(short)));
+      assert.equal(await entry.locator(".line-clamp-2").textContent(), name);
+      assert.deepEqual(await entry.locator(".slot-status").allTextContents(), status ? [status] : []);
+      assert.match(await entry.textContent(), new RegExp(`${shownStart}-?\\s*${end}`));
+      await checkTitle(entry, slot);
+    }
+  };
+  await checkAll(false);
+  await click("#schedule-adjust-toggle");
+  await checkAll(true);
+  await click("#schedule-adjust-toggle");
+
+  const checkMyViews = async () => {
+    await click("#schedule-mode-my");
+    await click("#my-style-list-btn");
+    const list = page.locator("#my-schedule-list");
+    assert.deepEqual(await list.locator("h4").allTextContents(), slots.map(({ name }) => name));
+    for (const slot of slots) {
+      const { shownStart, end, status } = slot;
+      const button = list.locator(`[data-act-id="${slotId(slot)}"]`);
+      const row = button.locator("..");
+      await checkStage(row.locator(".uppercase"), "🎤 " + stageName, true);
+      assert.equal(await row.locator("h4 + div").textContent(), note);
+      assert.deepEqual(await row.locator(".font-outfit, .text-slate-400").allTextContents(), [shownStart, "〜 " + end]);
+      if (status) assert.equal(await row.getByText(status, { exact: true }).count(), 1);
+      assert.equal(await button.locator(".fa-star").count(), selections[slotId(slot)]);
+    }
+    await click("#my-style-grid-btn");
+    for (const slot of slots) {
+      const { name, shownStart, end, status, short } = slot;
+      const entry = card("my-stage-columns", name);
+      await checkStage(entry.locator(".uppercase"), "🎤" + stageName, true);
+      assert.equal(await entry.locator(".short-act-name").count(), Number(Boolean(short)));
+      const expectedName = status && !short ? `【${status}】${name}` : name;
+      assert.equal(await entry.locator(".line-clamp-2").textContent(), expectedName);
+      assert.equal(await entry.locator(".font-outfit").textContent(), `${shownStart}-${end}`);
+      if (status) assert.match(await entry.textContent(), new RegExp(`【${status}】`));
+      await checkTitle(entry, slot);
+    }
+  };
+  await checkMyViews();
+  await click("#my-style-list-btn");
+  await changeSelection(page.locator(`#my-schedule-list [data-act-id="${slotId(slots[0])}"]`), slots[0], 2);
+  await page.reload();
+  await checkTimetable(page, data);
+  await checkMyViews();
+  await checkSelections();
+  await checkJson();
+});
+
 test("同期スクロールは両表のNOW線の確定位置を使う", async t => {
   const allDay = rangeEvent("clock-all-day", { start: "00:00", end: "23:59" });
   for (const key of ["second", "third", "fourth"]) {
