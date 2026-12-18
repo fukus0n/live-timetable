@@ -6,12 +6,12 @@
 
 複数工程を続けて進める場合は[統括チャットの開始・再開手順](review-coordinator.md)を使います。統括が担当ごとの完了報告と成果物を確認し、この表と統括メモを更新します。
 
-- 次の作業　11 `adjustments` の①で出演枠・ステージの時刻調整と中止を調査
+- 次の作業　11 `adjustments` の④修正。[T-001](reviews/adjustments/tickets/T-001.md) タップ誤保存防止。11 F-004の一括移動とF-005は確認中
 - 承認範囲　調査14終了まで、既存仕様で確認できた不具合の局所修正と回帰テストを進める。2026-12-17に同キー衝突・取込削除、旧★・未照合値・旧調整の一括解除、複数タブ競合の方針を承認。[合意した保存方針](reviews/local-storage/03-ticket-list.md#合意した保存方針)。2026-12-18に[07 F-004・005](reviews/timeline-clock/02-findings.md)の方針を決定。リストから表への切替は自動移動を追加しない。調査11で保存原文を保持し当日外になる調整だけ表示計算から除外して案内する。当日内の前倒しは有効。 2026-12-18に08 [T-003](reviews/selection/tickets/T-003.md)を承認。通常操作では旧★を残し、専用の移動・解除が保存に成功した場合だけ対象の旧★を消す。移動先の★は旧値と現行値の多い方を採用する。 2026-12-18に10 [F-005](reviews/artists/02-findings.md)を承認。出演者一覧・詳細で重複する枠だけ曜日とステージ正式名を表示し、同じならキー等を添える。通常の表示は維持する。
 - 未回答事項　破損原文の自動修復、旧調整の自動継承など、今回の合意に含まれない変更の扱い。必要になった時点で確認する
-- 直近の検証　10⑤で全144件と対象8件合格。版35への移行・復旧、履歴復帰と重複枠の表示、★保存を確認
+- 直近の検証　11②で1タップの誤保存と連続入力の欠落を実測。★回帰では自動スクロールによる押下取消を再現
 - `develop` と `main` の修正コミット　調査01は両ブランチ共通で [T-002](reviews/data-validation/tickets/T-002.md) が `041b598`、[T-001](reviews/data-validation/tickets/T-001.md) が `762d92d`。調査02の [T-001](reviews/app-model/tickets/T-001.md) は `8bffdb3` / `d527aa1`。調査03は[修正8件の対応表](reviews/local-storage/04-final-review.md#修正コミット)を参照。版28のコミットは `88eec86` / `fdb518f`。調査04は[修正6件の対応表](reviews/event-library/04-final-review.md#修正コミット)を参照。版29は `f330bd2` / `37c68b5`。調査05は[修正4件の対応表](reviews/navigation-filter/04-final-review.md#修正コミット)を参照。版30は `6568295` / `936fd7a`。調査06は[修正4件の対応表](reviews/timeline-grid/04-final-review.md#修正コミット)を参照。版31は `baf26a5` / `96b59a7`。調査07は[修正4件の対応表](reviews/timeline-clock/04-final-review.md#修正コミット)を参照。版32は `05c45eb` / `b190397`。調査08は[修正4件の対応表](reviews/selection/04-final-review.md#修正コミット)を参照。版33は `60e029b` / `3ed8ce4`。調査09は[修正4件の対応表](reviews/my-schedule/04-final-review.md#修正コミット)を参照。版34は `a7fe2b1` / `1be4781`。調査10は[修正5件の対応表](reviews/artists/04-final-review.md#修正コミット)を参照。版35は `09c2b80` / `aa03dc8`
-- 作業中の担当　11 `tt-investigator`（GPT-6.2 Sol / High）
+- 作業中の担当　11 `tt-developer`（GPT-6.2 Sol / High）
 
 ## 1工程ずつ実行する場合
 
@@ -31,7 +31,7 @@
 | 08 | 出演枠の★選択・保存・復元 | `selection` | D-01 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/selection/01-investigation.md)、`tt-analyst` [②分析](reviews/selection/02-findings.md)、`tt-planner` [③チケット一覧](reviews/selection/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/selection/04-final-review.md)。4件合格、両ブランチに反映済み |
 | 09 | マイタイテのリスト・表表示 | `my-schedule` | D-02、D-03 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/my-schedule/01-investigation.md)、`tt-analyst` [②分析](reviews/my-schedule/02-findings.md)、`tt-planner` [③チケット一覧](reviews/my-schedule/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/my-schedule/04-final-review.md)。4件合格、両ブランチに反映済み |
 | 10 | 出演者一覧・検索・詳細 | `artists` | E-01、E-02 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/artists/01-investigation.md)、`tt-analyst` [②分析](reviews/artists/02-findings.md)、`tt-planner` [③チケット一覧](reviews/artists/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/artists/04-final-review.md)。5件合格、両ブランチに反映済み |
-| 11 | 出演枠・ステージの時刻調整と中止 | `adjustments` | F-01、F-02 | 進 | 未 | 未 | 未 | 未 | [03の合意](reviews/local-storage/03-ticket-list.md#合意した保存方針) に従い同日・同ステージの旧枠を一括解除の対象に含める。[07 F-005](reviews/timeline-clock/02-findings.md) は当日外になる調整だけ表示計算から除外・案内し、原文と当日内の前倒しを維持 |
+| 11 | 出演枠・ステージの時刻調整と中止 | `adjustments` | F-01、F-02 | 済 | 済 | 済 | 進 0/6 | 未 | `tt-investigator` [①調査](reviews/adjustments/01-investigation.md)、`tt-analyst` [②分析](reviews/adjustments/02-findings.md)、`tt-planner` [③チケット一覧](reviews/adjustments/03-ticket-list.md)。[T-001](reviews/adjustments/tickets/T-001.md) タップ誤保存防止。11 F-004の一括移動とF-005は確認中 |
 | 12 | 手入力予定・予定メモ | `personal` | G-01、G-02 | 未 | 未 | 未 | 未 | 未 | [03で合意](reviews/local-storage/03-ticket-list.md#合意した保存方針)。現行範囲から外れた予定の保持（local-storage/F-010） |
 | 13 | オフライン起動・データ更新・復旧 | `offline` | H-01、H-02、H-03 | 未 | 未 | 未 | 未 | 未 | [app-model/F-001・F-002](reviews/app-model/03-ticket-list.md#指摘への対応)。カタログの復旧と、後から同キーが収録される更新経路 |
 | 14 | 共通UI・操作性・レスポンシブ表示 | `common-ui` | I-02、I-03 | 未 | 未 | 未 | 未 | 未 | [10 F-004](reviews/artists/02-findings.md) 一覧・詳細のキーボード操作と通知へのフォーカス移動 |
