@@ -110,7 +110,6 @@ function renderModalScheduleList(groupId) {
           ? "bg-amber-200 text-amber-600 border-amber-300 w-8"
           : "bg-white text-slate-300 border-slate-200 w-8";
     const dayStr = `[${dayLabel}] ${act.isCancelled ? "中止" : act.isTimeAdjusted ? "変更" : ""}`;
-    const stageLayout = expanded ? 'style="overflow-wrap: anywhere"' : "";
     const sourceLabel = identifier
       ? `<div class="mt-0.5 text-[8px] font-bold text-slate-500" style="overflow-wrap: anywhere">${escapeHtml(identifier)}</div>`
       : "";
@@ -124,7 +123,7 @@ function renderModalScheduleList(groupId) {
       <div class="h-6 w-px bg-slate-200"></div>
       <div class="min-w-0 flex-1">
         <div class="text-[8px] font-bold text-slate-400">${dayStr}</div>
-        <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white${expanded ? "" : " uppercase"}" ${stageLayout}>${icon} ${escapeHtml(stageName)}</span>
+        <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white${expanded ? "" : " uppercase"}" style="overflow-wrap: anywhere">${icon} ${escapeHtml(stageName)}</span>
         ${sourceLabel}
       </div>
     </div>
@@ -246,21 +245,21 @@ export function renderArtistDirectory() {
             level === 2
               ? `<div class="flex shrink-0"><i class="fa-solid fa-star text-amber-500 text-[8px] animate-pulse"></i><i class="fa-solid fa-star text-amber-500 text-[8px] animate-pulse ml-px"></i></div>`
               : level === 1
-                ? `<i class="fa-solid fa-star text-amber-500 text-[8.5px]"></i>`
+                ? `<i class="fa-solid fa-star text-amber-500 text-[8.5px] shrink-0"></i>`
                 : `<span class="w-1.5 h-1.5 rounded-full border border-current bg-transparent shrink-0"></span>`;
           const icon = getStageIcon(stage.category);
           const scheduleStatus = act.isCancelled
-            ? `<span class="rounded bg-slate-500 px-1 text-white">中止</span>`
+            ? `<span class="rounded bg-slate-500 px-1 text-white shrink-0">中止</span>`
             : act.isTimeAdjusted
-              ? `<span class="rounded bg-amber-100 px-1 text-amber-700">変更</span>`
+              ? `<span class="rounded bg-amber-100 px-1 text-amber-700 shrink-0">変更</span>`
               : "";
           const sourceLabel = identifier ? `<span class="block">${escapeHtml(identifier)}</span>` : "";
           const stageLabel = expanded
             ? `<span class="min-w-0 leading-tight" style="overflow-wrap: anywhere"><span class="block">[${dayLabel}] ${icon} ${escapeHtml(stageName)}</span>${sourceLabel}</span>`
-            : `<span>${icon}${escapeHtml(stageName)}</span>`;
+            : `<span class="min-w-0 leading-tight" style="overflow-wrap: anywhere">${icon}${escapeHtml(stageName)}</span>`;
 
           // バッジタップでその出番だけトグル
-          return `<span data-act-id="${act.id}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] leading-none ${stage.bg} ${stage.text} border ${borderClass} ${act.isCancelled ? "opacity-60" : ""} mr-1 mt-1 shrink-0 cursor-pointer hover:brightness-95 transition-all${expanded ? " max-w-full" : ""}">${indicator}${stageLabel}<span class="font-outfit${expanded ? " shrink-0" : ""}">${start}〜${end}</span>${scheduleStatus}</span>`;
+          return `<span data-act-id="${act.id}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] leading-none ${stage.bg} ${stage.text} border ${borderClass} ${act.isCancelled ? "opacity-60" : ""} mr-1 mt-1 shrink-0 max-w-full cursor-pointer hover:brightness-95 transition-all">${indicator}${stageLabel}<span class="font-outfit shrink-0">${start}〜${end}</span>${scheduleStatus}</span>`;
         })
         .join("");
 
@@ -279,9 +278,9 @@ export function renderArtistDirectory() {
         else showArtistDetailModal(groupId);
       };
       const noteHTML = m.note
-        ? `<div class="mt-0.5 text-[9px] leading-tight text-slate-500">備考: ${escapeHtml(m.note)}</div>`
+        ? `<div class="mt-0.5 text-[9px] leading-tight text-slate-500" style="overflow-wrap: anywhere">備考: ${escapeHtml(m.note)}</div>`
         : "";
-      row.innerHTML = `<div class="min-w-0 flex-1"><div class="text-[8px] text-slate-400 font-bold leading-none">${escapeHtml(yomi)}</div><div class="text-xs font-black text-slate-800 mt-0.5 truncate flex items-center gap-1.5">${stars !== "" ? `<div class="flex shrink-0">${stars}</div>` : ""}<span class="truncate">${escapeHtml(name)}</span></div>${noteHTML}<div class="flex flex-wrap items-center mt-0.5 max-w-full">${summaryHTML}</div></div><div class="flex items-center gap-1.5 text-right shrink-0"><span class="text-[9px] font-bold px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded-full">出番 ${acts.length} 回</span><i class="fa-solid fa-chevron-right text-[9px] text-slate-300"></i></div>`;
+      row.innerHTML = `<div class="min-w-0 flex-1"><div class="text-[8px] text-slate-400 font-bold leading-none" style="overflow-wrap: anywhere">${escapeHtml(yomi)}</div><div class="text-xs font-black text-slate-800 mt-0.5 truncate flex items-center gap-1.5">${stars !== "" ? `<div class="flex shrink-0">${stars}</div>` : ""}<span class="truncate">${escapeHtml(name)}</span></div>${noteHTML}<div class="flex flex-wrap items-center mt-0.5 max-w-full">${summaryHTML}</div></div><div class="flex items-center gap-1.5 text-right shrink-0"><span class="text-[9px] font-bold px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded-full">出番 ${acts.length} 回</span><i class="fa-solid fa-chevron-right text-[9px] text-slate-300"></i></div>`;
       wrapper.appendChild(row);
     });
     if (wrapper.hasChildNodes()) {
