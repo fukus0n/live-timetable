@@ -6546,3 +6546,7 @@ test("版35からの更新失敗時は旧版を維持し、再試行後はオフ
     "js/timetable/model.js", "js/timetable/timeline.js",
   ]);
 });
+
+test("版36からの更新失敗時は旧版を維持し、再試行後はオフラインで新版のステージ調整JSを使う", async t => {
+  await checkShellUpgrade(t, 36, ["js/timetable/adjustments.js"]);
+});
