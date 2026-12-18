@@ -4085,6 +4085,68 @@ function shiftStageBy(page, minutes) {
   return page.locator(`[data-action="shiftStageSchedule"][data-value="${minutes}"]`).click();
 }
 
+test("出演者詳細は長い見出しでも時刻・★・閉じる操作が本体内に収まる", async t => {
+  const { page, base } = await rangePage(t, new Map());
+  const modal = page.locator("#artist-detail-modal");
+  const body = modal.locator("[data-dialog-body]");
+  const close = modal.getByRole("button", { name: "閉じる", exact: true }).first();
+  const listTab = page.locator("#tab-list");
+  const directory = page.locator("#artist-directory");
+  const row = modal.locator("#modal-schedule-list > div");
+  const star = row.locator(":scope > div").last();
+  const open = async (name, start, end, width) => {
+    await directory.getByText(name, { exact: true }).click();
+    await body.and(modal.locator(".scale-100")).waitFor();
+    await body.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    assert.equal(await close.evaluate(el => el === document.activeElement), true);
+    assert.equal(await body.evaluate(el => el.scrollLeft), 0);
+    const bounds = await body.boundingBox();
+    assert.equal(bounds.width, width);
+    assert.equal((await close.boundingBox()).width, 24);
+    for (const control of [row.getByText(start, { exact: true }), row.getByText(`〜 ${end}`, { exact: true }), star, close]) {
+      const rect = await control.boundingBox();
+      assert.ok(rect && rect.width > 0 && rect.height > 0);
+      assert.ok(rect.x >= bounds.x && rect.x + rect.width <= bounds.x + bounds.width);
+      assert.ok(rect.y >= bounds.y && rect.y + rect.height <= bounds.y + bounds.height);
+    }
+  };
+  const selectAndClose = async (eventKey, actId) => {
+    const { x, y, width, height } = await star.boundingBox();
+    // ★の表示部分はポインターを透過し、出番行がクリックを受け取る。
+    await page.mouse.click(x + width / 2, y + height / 2);
+    await star.locator(".fa-star").waitFor();
+    assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(`gg_fes_acts_${key}`)), eventKey), {
+      [actId]: 1,
+    });
+    await close.click();
+    await modal.waitFor({ state: "hidden" });
+    assert.equal(await listTab.evaluate(el => el === document.activeElement), true);
+  };
+
+  await page.setViewportSize({ width: 320, height: 667 });
+  await page.goto(base + "?event=tif-2016");
+  await listTab.click();
+  await page.locator("#artist-search").fill("グローバルライブ");
+  await open("TOKYO IDOL PROJECT × Tokyo Girls’ Update ～グローバルライブ～", "13:05", "14:05", 288);
+  await selectAndClose("tif-2016", "day1:ship-stage:tif16-024:13:05");
+
+  const data = json(template);
+  data.artists[0].note = "取込データの長い備考".repeat(40);
+  data.artists.push({ key: "artist-b", name: "短い名前" });
+  data.schedule.day1["main-stage"].push({ artistKey: "artist-b", start: "11:00", end: "11:25" });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(base + "events.html");
+  await importEvent(page, data);
+  await page.locator("#imported-events article").filter({ hasText: data.event.name }).getByText("タイテを開く").click();
+  await listTab.click();
+  await open(data.artists[0].name, "10:00", "10:25", 384);
+  await close.click();
+  await modal.waitFor({ state: "hidden" });
+  await listTab.focus();
+  await open(data.artists[1].name, "11:00", "11:25", 384);
+  await selectAndClose(data.event.key, "day1:main-stage:artist-b:11:00");
+});
+
 test("モーダルの操作中は日付・タブ・モード・調整に移れず、閉じると操作位置が戻る", async t => {
   const { page } = await personalPage(t, [[], []]);
   const adjust = page.locator("#schedule-adjust-toggle");
