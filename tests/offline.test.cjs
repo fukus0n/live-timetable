@@ -1217,6 +1217,137 @@ async function cardCenter(card) {
   return [x + width / 2, y + height / 2];
 }
 
+test("出演枠の調整を開くタッチは中止・解除・背景に重なっても一度で保存や閉鎖を行わない", async t => {
+  const eventKey = "act-adjustment-touch";
+  const data = rangeEvent(eventKey, { start: "09:00", end: "22:00" });
+  data.stages.push({ key: "sub-stage", name: "サブステージ", category: "live" });
+  data.artists.push({ key: "artist-b", name: "変更済みの出演者" }, { key: "artist-c", name: "遅い出演者" });
+  data.schedule.day1["main-stage"] = [
+    { artistKey: "artist-a", start: "10:15", end: "10:40" },
+    { artistKey: "artist-c", start: "11:30", end: "11:55" },
+  ];
+  data.schedule.day1["sub-stage"] = [{ artistKey: "artist-b", start: "10:15", end: "10:40" }];
+  const base = await startServer(t, rangeCatalog(data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    serviceWorkers: "block", hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 },
+  });
+  page.setDefaultTimeout(10000);
+  const session = await page.context().newCDPSession(page);
+  const storageKey = "morimori_adjustments_" + eventKey;
+  await page.addInitScript(key => {
+    window.adjustmentWrites = [];
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      setItem.call(this, name, value);
+      if (name === key) window.adjustmentWrites.push(value);
+    };
+  }, storageKey);
+  const state = () => page.evaluate(key => ({
+    raw: localStorage.getItem(key), writes: window.adjustmentWrites,
+  }), storageKey);
+  const leftKey = "day1:main-stage:artist-a:10:15:10:40";
+  const rightKey = "day1:sub-stage:artist-b:10:15:10:40";
+  const adjusted = { startOffset: 5, endOffset: 5, cancelled: true };
+  const expected = { acts: { [rightKey]: adjusted }, stages: {} };
+  await page.goto(base + "?event=" + eventKey);
+  await page.evaluate(([key, raw]) => localStorage.setItem(key, raw),
+    [storageKey, JSON.stringify(expected, null, 2)]);
+
+  const adjust = page.locator("#schedule-adjust-toggle");
+  const modal = page.locator("#act-adjustment-modal");
+  const cancel = modal.locator("#act-adjustment-cancel");
+  const clear = modal.getByRole("button", { name: "変更を解除" });
+  const close = modal.getByRole("button", { name: "閉じる", exact: true });
+  const card = name => page.locator(`#stage-columns [title^="${name}"]`);
+  const left = card("出演者名");
+  const right = card("変更済みの出演者");
+  const later = card("遅い出演者");
+
+  const reload = async () => {
+    await page.reload();
+    await checkTimetable(page, data, 540, 1320);
+    assert.deepEqual(JSON.parse((await state()).raw), expected);
+    await adjust.click();
+  };
+  const hits = (target, at, exact = false) => target.evaluate((el, { at: [x, y], exact }) => {
+    const hit = document.elementFromPoint(x, y);
+    return exact ? hit === el : el.contains(hit);
+  }, { at, exact });
+  const expectOpen = async (target, action, name) => {
+    const center = await cardCenter(target);
+    await page.mouse.click(...center);
+    await modal.waitFor();
+    let at = center;
+    if (action !== modal) {
+      const a = await target.boundingBox();
+      const b = await action.boundingBox();
+      const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+      const rightEdge = Math.min(a.x + a.width, b.x + b.width);
+      const bottomEdge = Math.min(a.y + a.height, b.y + b.height);
+      assert.ok(x < rightEdge && y < bottomEdge, `${name}の枠と操作先が重なる`);
+      at = [(x + rightEdge) / 2, (y + bottomEdge) / 2];
+    }
+    assert.equal(await hits(action, at, action === modal), true);
+    await close.click();
+
+    const before = await state();
+    for (const longPress of [false, true]) {
+      if (longPress) await close.click();
+      assert.equal(await hits(target, at), true);
+      if (longPress) {
+        await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at[0], y: at[1] }] });
+        await modal.waitFor();
+        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else {
+        await page.touchscreen.tap(...at);
+      }
+      assert.deepEqual(await state(), before, `${name}を開くタッチの保存有無`);
+      assert.equal(await modal.isVisible(), true, `${name}を開くタッチの表示状態`);
+      assert.match(await modal.getByRole("heading").textContent(), new RegExp(name + "$"));
+      assert.equal(await hits(action, at, action === modal), true);
+    }
+    return at;
+  };
+  const save = async (action, update) => {
+    await action.tap();
+    await modal.waitFor({ state: "hidden" });
+    update();
+    const { raw, writes } = await state();
+    assert.deepEqual(writes, [raw]);
+    assert.deepEqual(JSON.parse(raw), expected);
+    await reload();
+  };
+
+  await reload();
+  await expectOpen(left, cancel, "出演者名");
+  await save(cancel, () => {
+    expected.acts[leftKey] = { startOffset: 0, endOffset: 0, cancelled: true };
+  });
+  assert.match(await left.innerText(), /中止/);
+  await expectOpen(right, clear, "変更済みの出演者");
+  await save(cancel, () => {
+    expected.acts[rightKey] = { ...adjusted, cancelled: false };
+  });
+  assert.match(await right.innerText(), /10:20-10:45/);
+  assert.doesNotMatch(await right.innerText(), /中止/);
+  await right.tap();
+  await save(cancel, () => {
+    expected.acts[rightKey] = adjusted;
+  });
+  await expectOpen(right, clear, "変更済みの出演者");
+  await save(clear, () => {
+    delete expected.acts[rightKey];
+  });
+  assert.match(await right.innerText(), /10:15-10:40/);
+  assert.doesNotMatch(await right.innerText(), /中止/);
+  const background = await expectOpen(later, modal, "遅い出演者");
+  await page.touchscreen.tap(...background);
+  await modal.waitFor({ state: "hidden" });
+  assert.deepEqual(await state(), { raw: JSON.stringify(expected), writes: [] });
+});
+
 async function checkActStart(card, minutesFromAxisStart) {
   const offset = await card.evaluate(el =>
     el.getBoundingClientRect().top -

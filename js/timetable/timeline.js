@@ -54,7 +54,7 @@ function setupCardEvents(card, actId, groupId, isMyGrid) {
       cancelCardPress();
       // タッチでは枠外で離しても暗黙のキャプチャで元のカードに届く。
       if (!card.contains(document.elementFromPoint(x, y))) return;
-      if (state.isScheduleAdjustMode && !isMyGrid) openActAdjustment(actId);
+      if (state.isScheduleAdjustMode && !isMyGrid) openActAdjustment(actId, start);
       else if (longPress) showArtistDetailModal(groupId);
       else toggleActSelect(actId);
     }

@@ -2,6 +2,7 @@ import { $, formatTime, timeToMinutes, minutesToTime, showToast, showModal, hide
 import { state, stageAdjustmentKey, getStageAdjustment, saveScheduleAdjustments, rebuildSchedule, runSettingChange, cancelPendingSettingChange, checkEditingDay } from "./model.js";
 
 let editingAdjustmentAct = null;
+let actOpeningTouchGuard;
 let editingStage = null;
 
 function refreshAdjustedSchedule() {
@@ -9,7 +10,7 @@ function refreshAdjustedSchedule() {
   document.dispatchEvent(new Event("timechange"));
 }
 
-export function openActAdjustment(actId) {
+export function openActAdjustment(actId, press) {
   if (isModalOpen()) return;
   const act = state.actsById.get(actId);
   if (!act) return;
@@ -27,10 +28,30 @@ export function openActAdjustment(actId) {
   cancelButton.textContent = adjustment.cancelled ? "中止を取り消す" : "この出演枠を中止";
   cancelButton.disabled = act.cancelledByStage;
   cancelButton.title = act.cancelledByStage ? "ステージ全体が中止されています" : "";
-  showModal($("act-adjustment-modal"), $("act-adjustment-start"));
+  const modal = $("act-adjustment-modal");
+  if (press?.pointerType === "touch") {
+    const guard = new AbortController();
+    actOpeningTouchGuard = guard;
+    const options = { capture: true, signal: guard.signal };
+    const sameTouch = (event) => event.pointerType === "touch" && event.pointerId === press.pointerId;
+    // 表示後に届く、枠を開いたタッチ由来のクリックだけを止める。
+    modal.addEventListener("click", (event) => {
+      if (!sameTouch(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      guard.abort();
+    }, options);
+    modal.addEventListener("pointerdown", (event) => {
+      // 次のタッチでポインターIDが再利用されても通常どおり操作できる。
+      if (sameTouch(event)) guard.abort();
+    }, options);
+  }
+  showModal(modal, $("act-adjustment-start"));
 }
 
 export function closeActAdjustment() {
+  actOpeningTouchGuard?.abort();
+  actOpeningTouchGuard = undefined;
   cancelPendingSettingChange();
   hideModal($("act-adjustment-modal"), $("schedule-adjust-toggle"));
   editingAdjustmentAct = null;
