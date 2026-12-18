@@ -240,6 +240,13 @@ function restoreSelections() {
   }
 }
 
+async function fetchEventBody(item) {
+  const response = await fetch(item.dataUrl);
+  if (!response.ok)
+    throw new Error(`${item.name}のJSONを読み込めません (HTTP ${response.status})。`);
+  return response.text();
+}
+
 async function loadSelectedEvent() {
   const params = new URLSearchParams(location.search);
   const requested = params.get("event");
@@ -258,26 +265,42 @@ async function loadSelectedEvent() {
     : null;
   const imported = record?.data;
   if (!catalog && !imported) throw catalogError;
-  const selectedEvent = builtin ?? imported?.event ?? catalog[0];
+  let selectedEvent = builtin ?? imported?.event ?? catalog[0];
+  let body;
+  let bodyError;
+  if (!imported) {
+    try {
+      body = await fetchEventBody(selectedEvent);
+    } catch (error) {
+      bodyError = error;
+    }
+  }
+
+  let festivalData;
+  try {
+    if (bodyError) {
+      // 一覧と本文の取得の間に切り替わった場合、同じ収録の新しいパスを一度だけ試す。
+      const refreshed = (await EventLibrary.loadCatalog()).find(item => item.key === selectedEvent.key);
+      if (!refreshed || new URL(refreshed.dataUrl, document.baseURI).href ===
+          new URL(selectedEvent.dataUrl, document.baseURI).href) throw bodyError;
+      body = await fetchEventBody(refreshed);
+      selectedEvent = refreshed;
+    }
+    festivalData = imported ?? JSON.parse(body);
+    const errors = EventLibrary.validate(festivalData);
+    if (errors.length) throw new Error(errors[0]);
+    if (festivalData.event.key !== selectedEvent.key)
+      throw new Error("イベント一覧のkeyとJSON内のevent.keyが一致しません。");
+  } catch (error) {
+    throw bodyError ?? error;
+  }
+
   state.activeEventKey = selectedEvent.key;
   state.activeEventIsImported = Boolean(imported);
   const eventName = $("event-name-display");
   eventName.textContent = selectedEvent.shortName || selectedEvent.name;
   eventName.title = selectedEvent.name;
 
-  let festivalData = imported;
-  let body;
-  if (!festivalData) {
-    const response = await fetch(selectedEvent.dataUrl);
-    if (!response.ok)
-      throw new Error(`${selectedEvent.name}のJSONを読み込めません (HTTP ${response.status})。`);
-    body = await response.text();
-    festivalData = JSON.parse(body);
-  }
-  const errors = EventLibrary.validate(festivalData);
-  if (errors.length) throw new Error(errors[0]);
-  if (festivalData.event.key !== selectedEvent.key)
-    throw new Error("イベント一覧のkeyとJSON内のevent.keyが一致しません。");
   // 表示用の変換や時刻調整を反映する前の、検証を通った収録だけを比較する。
   state.displayedEvent = imported ? null : {
     key: selectedEvent.key, item: JSON.stringify(selectedEvent), body,

@@ -4495,6 +4495,124 @@ test("カタログが正常なら取込カードでも同キーの収録を優�
   }
 });
 
+for (const offline of [false, true]) {
+  test(`起動時の本文パス変更は旧本文の${offline ? "通信断" : "404"}から同じ収録を開く`, async t => {
+    const { page, overrides } = await comparisonPage(t);
+    await page.evaluate(id => localStorage.gg_fes_acts_first = JSON.stringify({ [id]: 1 }), selectionC);
+    const context = page.context();
+    const starting = await context.newPage();
+    await starting.addInitScript(() => {
+      const fetchData = window.fetch.bind(window);
+      window.startupRequests = [];
+      window.fetch = async (url, options) => {
+        window.startupRequests.push(url);
+        if (url === "./data/first.json") {
+          await new Promise(resolve => { window.resumeOldBody = resolve; });
+        }
+        return fetchData(url, options);
+      };
+    });
+    await starting.goto(page.url(), { waitUntil: "commit" });
+    await starting.waitForFunction(() => window.resumeOldBody);
+
+    const updated = rangeEvent("first");
+    updated.event.name = "パス変更後の収録";
+    updated.artists[0].name = "更新後の出演枠";
+    const events = JSON.parse(overrides.get("data/event-catalog.json")).events;
+    Object.assign(events[0], { name: updated.event.name, dataUrl: "./data/first-moved.json" });
+    overrides.set("data/event-catalog.json", JSON.stringify({ events }));
+    overrides.set("data/first-moved.json", JSON.stringify(updated));
+    overrides.delete("data/first.json");
+    const previous = await activeCache(page);
+    assert.match(await checkUpdates(page), /再読み込み/);
+    assert.equal(await page.evaluate(name => caches.has(name), previous), false);
+    await context.setOffline(offline);
+    await starting.evaluate(() => window.resumeOldBody());
+
+    const checkNewTimetable = async () => {
+      await checkTimetable(starting, updated);
+      assert.equal(await starting.locator("#event-name-display").innerText(), updated.event.name);
+      const act = starting.locator("#stage-columns .cursor-pointer");
+      assert.equal(await act.count(), 1);
+      assert.match(await act.innerText(), /更新後の出演枠/);
+      assert.equal(await act.locator(".fa-star").count(), 1);
+    };
+    await checkNewTimetable();
+    assert.deepEqual(await starting.evaluate(() => window.startupRequests), [
+      "./data/event-catalog.json", "./data/first.json", "./data/event-catalog.json", "./data/first-moved.json",
+    ]);
+    await context.setOffline(false);
+    assert.match(await checkUpdates(starting), /最新です/);
+    assert.equal(await starting.locator("#reload-updated-event").isVisible(), false);
+    await context.setOffline(true);
+    await starting.reload();
+    await checkNewTimetable();
+  });
+}
+
+test("起動時の本文パス変更は一度だけ照合し、失敗時は収録の最初のエラーを表示する", async t => {
+  const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("first"), rangeEvent("second")));
+  const imported = rangeEvent("first");
+  imported.event.name = "同キーの取込";
+  await page.evaluate(raw => localStorage.setItem("morimori.custom-event.first", raw), JSON.stringify(imported));
+
+  const catalogPath = "event-catalog.json";
+  const oldPath = "first.json";
+  const newPath = "first-moved.json";
+  const other = { key: "second", name: "別キー", dataUrl: "./data/second.json" };
+  const first = { key: "first", name: "旧収録", dataUrl: `./data/${oldPath}` };
+  const moved = { ...first, name: "移動した収録", dataUrl: `./data/${newPath}` };
+  const initialCatalog = JSON.stringify({ events: [first, other] });
+  const refreshed = item => JSON.stringify({ events: item ? [other, item] : [other] });
+  const valid = JSON.stringify(rangeEvent("first"));
+  const invalid = JSON.stringify(rangeEvent("first", true));
+  const wrongKey = JSON.stringify(rangeEvent("second"));
+  const originalError = /旧収録のJSONを読み込めません \(HTTP 404\)/;
+  for (const scenario of [
+    { name: "同パス", catalog: refreshed(first) },
+    { name: "同じパスの別表記", catalog: refreshed({ ...first, dataUrl: `data/${oldPath}` }) },
+    { name: "再照合がHTTP失敗", catalog: 503 },
+    { name: "再照合が不正カタログ", catalog: "{" },
+    { name: "掲載終了", catalog: refreshed(null) },
+    { name: "新パスがHTTP失敗", next: 503 },
+    { name: "新パスが不正JSON", next: "{" },
+    { name: "新パスが検証不合格", next: invalid },
+    { name: "新パスがキー不一致", next: wrongKey },
+    { name: "初回本文が不正JSON", body: "{", error: /JSON/ },
+    { name: "初回本文が検証不合格", body: invalid, error: /event\.timeRange/ },
+    { name: "初回本文がキー不一致", body: wrongKey, error: /event\.keyが一致しません/ },
+  ]) {
+    await t.test(scenario.name, async () => {
+      const requests = [];
+      const handle = async route => {
+        const file = new URL(route.request().url()).pathname.split("/").at(-1);
+        requests.push(file);
+        const response = {
+          [catalogPath]: requests.length === 1 ? initialCatalog : scenario.catalog ?? refreshed(moved),
+          [oldPath]: scenario.body ?? 404,
+          [newPath]: scenario.next ?? valid,
+          "second.json": wrongKey,
+        }[file];
+        await route.fulfill(typeof response === "number" ? { status: response } : { body: response });
+      };
+      await page.route("**/data/*.json", handle);
+      try {
+        await page.goto(base + "?event=first&source=imported");
+        const alert = page.locator("#data-load-error[role=alert]");
+        await alert.waitFor();
+        assert.match(await alert.innerText(), scenario.error ?? originalError);
+        assert.equal(await page.locator("#stage-columns .cursor-pointer").count(), 0);
+        assert.deepEqual(requests, [catalogPath, oldPath,
+          ...(!scenario.error ? [catalogPath] : []),
+          ...(scenario.next !== undefined ? [newPath] : []),
+        ]);
+      } finally {
+        await page.unroute("**/data/*.json", handle);
+      }
+    });
+  }
+});
+
 test("収録更新で後の timeRange が不正なら全件の旧版を維持し、修正後に一括で更新できる", async t => {
   const first = rangeEvent("test-first", null);
   const last = rangeEvent("test-last", undefined);
