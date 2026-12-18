@@ -4457,6 +4457,128 @@ test("調整辞書の書込例外後に再試行でき、ステージ中止と�
 const firstAdjustment = "day1:main-stage:artist-a:10:0:10:25";
 const secondAdjustment = "day1:main-stage:artist-a:11:0:11:25";
 
+for (const empty of [false, true]) {
+  test(`ステージ一括解除で同日同ステージの旧枠も解除する（${empty ? "現行枠なし" : "部分範囲選択"}）`, async t => {
+    const original = rangeEvent("clear-stage-old-slots");
+    const [first] = original.schedule.day1["main-stage"];
+    first.end = "10:24";
+    original.schedule.day1["main-stage"].push({ ...first, start: "11:00", end: "11:24" });
+    original.stages.push({ key: "main-stage-extra", name: "別ステージ", category: "live" });
+    original.schedule.day1["main-stage-extra"] = [first];
+    original.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+    original.schedule.day2 = { "main-stage": [first] };
+    const replacement = structuredClone(original);
+    replacement.event.name += " 更新版";
+    replacement.schedule.day1["main-stage"] = empty ? [] : original.schedule.day1["main-stage"].map(slot => ({
+      ...slot, end: slot.start === "10:00" ? "10:25" : "11:25",
+    }));
+    const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("another")));
+    const showVersion = async (data, replace = true) => {
+      await page.goto(base + "events.html");
+      if (replace) page.once("dialog", dialog => dialog.accept());
+      await importEvent(page, data);
+      await page.locator("#import-message").filter({ hasText: "追加しました" }).waitFor();
+      await page.locator("#imported-events a").click();
+      await checkTimetable(page, data);
+    };
+
+    const oldFirst = "day1:main-stage:artist-a:10:0:10:24";
+    const oldSecond = "day1:main-stage:artist-a:11:0:11:24";
+    const preserved = {
+      acts: Object.fromEntries([
+        "day2:main-stage:artist-a:10:0:10:24", "day1:main-stage-extra:artist-a:10:0:10:24",
+        "day1:main-stage::10:0:10:24", "day1:main-stage:ARTIST:10:0:10:24",
+        "day1:main-stage:artist-a:10:00:10:24", "day1:main-stage:artist-a:10:0:10:60",
+        "day1:main-stage:artist-a:24:0:24:24", "day1:main-stage:artist-a:10:24:10:0",
+        "day1:main-stage:artist-a:10:0:10:24:extra", "day1:main-stage:artist-a:10:0:10",
+      ].map(key => [key, { cancelled: true }])),
+      stages: { "day2:main-stage": { cancelled: true }, "day1:main-stage-extra": { cancelled: true } },
+    };
+    const initial = {
+      acts: { ...preserved.acts, [oldFirst]: { cancelled: true }, [oldSecond]: { startOffset: 5 } },
+      stages: { ...preserved.stages },
+    };
+    const key = `morimori_adjustments_${original.event.key}`;
+    const other = {
+      morimori_adjustments_another: JSON.stringify(initial, null, 2),
+      [`gg_fes_acts_${original.event.key}`]: '{ "day1:main-stage:artist-a:10:00": 1 }',
+    };
+    const stored = () => page.evaluate(key => localStorage.getItem(key), key);
+    await page.evaluate(values => Object.assign(localStorage, values), { ...other, [key]: JSON.stringify(initial) });
+    await showVersion(original, false);
+    const main = page.locator("#stage-columns > div").filter({ hasText: "メインステージ" });
+    const cards = main.locator(".cursor-pointer");
+    assert.deepEqual(await cards.locator(".slot-status").allTextContents(), ["中止", "変更"]);
+    await showVersion(replacement);
+    assert.equal(await cards.count(), empty ? 0 : 2);
+    assert.equal(await cards.locator(".slot-status").count(), 0);
+    await page.locator("#schedule-adjust-toggle").click();
+    if (!empty) {
+      await cards.nth(1).click();
+      await page.locator("#act-adjustment-cancel").click();
+      await page.locator("#act-adjustment-modal").waitFor({ state: "hidden" });
+      initial.acts[secondAdjustment] = { startOffset: 0, endOffset: 0, cancelled: true };
+      assert.deepEqual(JSON.parse(await stored()), initial);
+    }
+    await main.getByRole("button", { name: "調整", exact: true }).click();
+    const summary = page.locator("#stage-adjustment-summary");
+    for (const cancelled of [true, false, true]) {
+      await page.locator("#stage-adjustment-cancel").click();
+      await summary.filter({ hasText: cancelled ? "中止中" : "開催予定" }).waitFor();
+      initial.stages["day1:main-stage"] = { cancelled };
+      assert.deepEqual(JSON.parse(await stored()), initial);
+    }
+    if (!empty) {
+      await page.locator("#shift-to").selectOption({ index: 0 });
+      await shiftStageBy(page, 5);
+      await summary.filter({ hasText: "時刻変更 1 / 2 枠（選択欄は当初の時刻）" }).waitFor();
+      initial.acts[firstAdjustment] = { startOffset: 5, endOffset: 5 };
+      assert.deepEqual(JSON.parse(await stored()), initial);
+    }
+    const clear = page.locator('[data-action="clearStageAdjustments"]');
+    const before = await stored();
+    const beforeCards = await cards.allTextContents();
+    const beforeSummary = await summary.textContent();
+    const assertUnchanged = async () => {
+      await summary.filter({ hasText: beforeSummary }).waitFor();
+      assert.equal(await stored(), before);
+      assert.deepEqual(await cards.allTextContents(), beforeCards);
+    };
+    page.once("dialog", dialog => dialog.dismiss());
+    await clear.click();
+    await assertUnchanged();
+    await page.evaluate(key => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (name, value) {
+        if (name !== key) return setItem.call(this, name, value);
+        Storage.prototype.setItem = setItem;
+        throw new DOMException("test", "QuotaExceededError");
+      };
+    }, key);
+    page.once("dialog", dialog => dialog.accept());
+    await clear.click();
+    const alert = page.locator("#custom-alert.opacity-100");
+    await alert.filter({ hasText: "保存できませんでした" }).waitFor();
+    await assertUnchanged();
+    await alert.locator('[data-action="dismissAlert"]').click();
+    page.once("dialog", dialog => dialog.accept());
+    await clear.click();
+    await summary.filter({ hasText: `開催予定 · 時刻変更 0 / ${empty ? 0 : 2} 枠` }).waitFor();
+    assert.deepEqual(JSON.parse(await stored()), preserved);
+
+    await showVersion(original);
+    await page.reload();
+    await checkTimetable(page, original);
+    assert.equal(await cards.locator(".slot-status").count(), 0);
+    assert.match(await cards.first().textContent(), /10:00-10:24/);
+    assert.match(await cards.nth(1).textContent(), /11:00-11:24/);
+    assert.equal(await cards.first().locator(".fa-star").count(), 1);
+    assert.deepEqual(JSON.parse(await stored()), preserved);
+    assert.deepEqual(await page.evaluate(keys => Object.fromEntries(keys.map(key => [key, localStorage.getItem(key)])),
+      Object.keys(other)), other);
+  });
+}
+
 function shiftStageBy(page, minutes) {
   return page.locator(`[data-action="shiftStageSchedule"][data-value="${minutes}"]`).click();
 }
@@ -5179,7 +5301,10 @@ test("削除確認中に別タブが同じIDの予定メモを更新したら承
 });
 
 test("ステージ一括解除の確認中に別タブが保存した調整を承認後も保つ", async t => {
-  const initial = { acts: { [firstAdjustment]: { startOffset: 5 } }, stages: {} };
+  const initial = {
+    acts: { [firstAdjustment]: { startOffset: 5 }, "day1:main-stage:artist-a:10:0:10:24": { cancelled: true } },
+    stages: {},
+  };
   const { a, b, stored, checkConflict } = await settingTabs(t, "morimori_adjustments_tabs", JSON.stringify(initial));
   for (const page of [a, b]) await page.locator("#schedule-adjust-toggle").click();
   await b.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();

@@ -233,8 +233,18 @@ export function clearStageAdjustments() {
   return changeStageAdjustment({
     apply() {
       const key = stageAdjustmentKey(editingStage.dayKey, editingStage.stageId);
-      delete state.scheduleAdjustments.stages[key];
-      stageSlots().forEach(act => delete state.scheduleAdjustments.acts[act.adjustmentKey]);
+      const { acts, stages } = state.scheduleAdjustments;
+      const prefix = `${key}:`;
+      // makeSlots と同じ出演者キーとゼロ埋めなしの時分で、旧枠も識別する。
+      const slotKey = /^[a-z0-9][a-z0-9-]*:([0-9]|1[0-9]|2[0-3]):([0-9]|[1-5][0-9]):([0-9]|1[0-9]|2[0-3]):([0-9]|[1-5][0-9])$/;
+      for (const actKey of Object.keys(acts)) {
+        if (!actKey.startsWith(prefix)) continue;
+        const times = actKey.slice(prefix.length).match(slotKey);
+        if (!times) continue;
+        const [sh, sm, eh, em] = times.slice(1).map(Number);
+        if (sh * 60 + sm < eh * 60 + em) delete acts[actKey];
+      }
+      delete stages[key];
     },
     message: "ステージの調整を解除しました",
     confirmation: "この日のこのステージの時刻変更と中止をすべて解除しますか？",
