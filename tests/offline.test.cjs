@@ -4141,24 +4141,23 @@ test("版29のタイテは更新失敗時に残り、再試行後はオフライ
   await checkPanel(true);
 });
 
-test("版30からの更新失敗時は旧版の全体表を維持し、再試行後はオフラインで新版の描画JSとCSSを使う", async t => {
-  const data = rangeEvent("grid-update", null);
+async function checkShellUpgrade(t, oldVersion, files) {
+  const data = rangeEvent("shell-update", null);
   const overrides = rangeCatalog(data);
   const worker = read("sw.js").toString();
   const version = worker.match(/const VERSION = "(\d+)"/)[1];
-  assert.ok(Number(version) > 30);
-  overrides.set("sw.js", worker.replace(`VERSION = "${version}"`, 'VERSION = "30"'));
-  const files = ["js/timetable/timeline.js", "js/timetable/personal.js", "assets/css/timetable.css"];
+  assert.ok(Number(version) > oldVersion);
+  overrides.set("sw.js", worker.replace(`VERSION = "${version}"`, `VERSION = "${oldVersion}"`));
   const current = files.map(file => read(file).toString());
-  // Git履歴を使わず、版30で保存した各ファイルを識別する。
-  const previous = current.map(text => "/* v30 */\n" + text);
+  // Git履歴を使わず、旧版で保存した各ファイルを識別する。
+  const previous = current.map(text => `/* v${oldVersion} */\n` + text);
   files.forEach((file, i) => overrides.set(file, previous[i]));
   const { page, base } = await rangePage(t, overrides, "allow",
     Object.fromEntries(files.map(file => [file, "public, max-age=600"])));
   await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
   const oldData = await activeCache(page);
-  assert.ok(oldData.endsWith(":30:a"));
-  await page.goto(base + "?event=grid-update");
+  assert.ok(oldData.endsWith(`:${oldVersion}:a`));
+  await page.goto(base + "?event=" + data.event.key);
   await checkTimetable(page, data);
   const checkOffline = async (expectedData, expectedFiles) => {
     await page.context().setOffline(true);
@@ -4181,5 +4180,13 @@ test("版30からの更新失敗時は旧版の全体表を維持し、再試行
   overrides.set(catalogPath, originalCatalog);
   await page.context().setOffline(false);
   assert.equal(await updateWorker(page), "activated");
-  await checkOffline(oldData.replace(/:30:a$/, `:${version}:a`), current);
+  await checkOffline(oldData.replace(/:\d+:a$/, `:${version}:a`), current);
+}
+
+test("版30からの更新失敗時は旧版の全体表を維持し、再試行後はオフラインで新版の描画JSとCSSを使う", async t => {
+  await checkShellUpgrade(t, 30, ["js/timetable/timeline.js", "js/timetable/personal.js", "assets/css/timetable.css"]);
+});
+
+test("版31からの更新失敗時は旧版を維持し、再試行後はオフラインで新版の時刻同期JSを使う", async t => {
+  await checkShellUpgrade(t, 31, ["js/timetable/clock.js", "js/timetable/app.js"]);
 });
