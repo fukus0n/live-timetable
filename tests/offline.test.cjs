@@ -3930,6 +3930,140 @@ test("全体表の隣接・同時開始の短い手入力予定は中央と下�
   await page.locator("#schedule-memo-list").getByText(memo.name, { exact: true }).waitFor();
 });
 
+for (const [kind, { tab, cards, add }] of Object.entries(personalViews)) {
+  for (const action of ["追加", "改名", "削除"]) {
+    test(`縮小版で予定を${action}しても非表示の予定を保ち、元版の再取込で復元する（${kind}）`, async t => {
+      const { page, base } = await rangePage(t, new Map());
+      const original = rangeEvent("personal-import", { start: "09:00", end: "22:00" });
+      original.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+      original.schedule.day2 = original.schedule.day1;
+      const reduced = rangeEvent(original.event.key, { start: "10:00", end: "12:00" });
+      reduced.event.name = "縮小版";
+      const current = { ...personalEntry("current", "対象", "10:00", "10:25"), note: "本文" };
+      const entries = [
+        { ...personalEntry("early", "開始前", "09:00", "10:05"), note: "保持する\n本文" },
+        current,
+        { id: "later", dayKey: "day2", name: "翌日", start: "10:35", end: "10:55" },
+        personalEntry("late", "終了後", "11:55", "12:05"),
+      ];
+      const key = name => `morimori_${name}_${original.event.key}`;
+      const raw = JSON.stringify(entries, null, 2);
+      const expected = { [key("manual")]: raw, [key("memos")]: raw };
+      const stored = () => page.evaluate(keys => Object.fromEntries(keys.map(k => [k, localStorage.getItem(k)])),
+        Object.keys(expected));
+      const open = async data => {
+        await page.goto(base + "events.html");
+        page.once("dialog", dialog => dialog.accept());
+        await importEvent(page, data);
+        await page.locator("#import-message").filter({ hasText: "追加しました" }).waitFor();
+        await page.locator("#imported-events article").getByText("タイテを開く").click();
+        await checkTimetable(page, data, ...(data === reduced ? [600, 720] : [540, 1320]));
+      };
+      const list = page.locator(cards);
+      const checkCards = async names => {
+        await page.locator(tab).click();
+        const labels = list.locator(kind === "manual" ? "button[title*='タップして編集・削除'] .font-black" : "button .font-black");
+        assert.deepEqual((await labels.allTextContents()).sort(), names.sort());
+      };
+      await importEvent(page, original);
+      await page.locator("#import-message").filter({ hasText: "追加しました" }).waitFor();
+      await page.evaluate(values => Object.assign(localStorage, values), expected);
+      await open(reduced);
+      await checkCards(["対象"]);
+      assert.deepEqual(await stored(), expected);
+
+      const modal = page.locator("#manual-entry-modal");
+      const next = [...entries];
+      if (action === "追加") {
+        await page.getByRole("button", { name: add, exact: true }).click();
+        await page.locator("#manual-entry-name").fill("新規");
+        await page.locator("#manual-entry-start").fill("11:45");
+        await page.locator("#manual-entry-end").fill("12:00");
+        await submitPersonal(page);
+        await modal.waitFor({ state: "hidden" });
+        const { id } = JSON.parse((await stored())[key(kind)]).at(-1);
+        assert.ok(id && !entries.some(entry => entry.id === id));
+        next.push(personalEntry(id, "新規", "11:45", "12:00"));
+      } else {
+        await list.getByText("対象", { exact: true }).click();
+        if (action === "改名") {
+          await page.locator("#manual-entry-name").fill("変更後");
+          await submitPersonal(page);
+          next[1] = { ...current, name: "変更後" };
+        } else {
+          page.once("dialog", dialog => dialog.accept());
+          await page.locator("#manual-entry-delete").click();
+          next.splice(1, 1);
+        }
+        await modal.waitFor({ state: "hidden" });
+      }
+      expected[key(kind)] = JSON.stringify(next);
+      assert.deepEqual(await stored(), expected);
+      const visible = next.filter(entry => ["対象", "変更後", "新規"].includes(entry.name));
+      await checkCards(visible.map(entry => entry.name));
+      if (action === "追加") {
+        await list.getByText("新規", { exact: true }).click();
+        await page.locator("#manual-entry-note").fill("連続変更");
+        await submitPersonal(page);
+        await modal.waitFor({ state: "hidden" });
+        next.at(-1).note = "連続変更";
+        expected[key(kind)] = JSON.stringify(next);
+        await page.reload();
+        await checkTimetable(page, reduced, 600, 720);
+        await checkCards(["対象", "新規"]);
+        assert.deepEqual(await stored(), expected);
+      }
+      await open(original);
+      await checkCards(next.filter(entry => entry.dayKey === "day1").map(entry => entry.name));
+      await page.locator("#day-day2-btn").click();
+      await checkCards(["翌日"]);
+      assert.deepEqual(await stored(), expected);
+    });
+  }
+
+  test(`予定の書込失敗と再試行後も非表示の重複IDを残し、編集・削除を拒否する（${kind}）`, async t => {
+    const entries = [
+      personalEntry("duplicate", "重複", "10:00", "10:25"),
+      personalEntry("unique", "変更対象", "11:00", "11:25"),
+      personalEntry("duplicate", "非表示", "21:00", "21:25"),
+    ];
+    const { page, keys, originals, stored } = await personalPage(t, [entries, entries]);
+    const index = Object.keys(personalViews).indexOf(kind);
+    const list = page.locator(cards);
+    await page.locator(tab).click();
+    const checkDuplicate = async () => {
+      await list.getByText("重複", { exact: true }).click();
+      await page.locator("#alert-text").filter({ hasText: "予定を特定できない" }).waitFor();
+      assert.equal(await page.locator("#manual-entry-modal").isVisible(), false);
+      await page.locator('[data-action="dismissAlert"]').click();
+    };
+    await checkDuplicate();
+    await fillPersonalDraft(page, kind, "再試行", "変更対象");
+    await page.evaluate(key => {
+      const { setItem } = Storage.prototype;
+      Storage.prototype.setItem = function (name, value) {
+        if (name !== key) return setItem.call(this, name, value);
+        Storage.prototype.setItem = setItem;
+        throw new DOMException("full", "QuotaExceededError");
+      };
+    }, keys[index]);
+    await submitPersonal(page);
+    await page.locator("#alert-text").filter({ hasText: "保存できませんでした" }).waitFor();
+    await checkPersonalDraft(page, "再試行");
+    assert.equal(await list.getByText("変更対象", { exact: true }).count(), 1);
+    assert.deepEqual(await stored(), originals);
+    await submitPersonal(page);
+    await page.locator("#manual-entry-modal").waitFor({ state: "hidden" });
+    await list.getByText("再試行", { exact: true }).waitFor();
+    const expected = [...originals];
+    const updated = { ...personalEntry("unique", "再試行", "12:05", "12:30"), note: "入力中の本文" };
+    expected[index] = JSON.stringify([entries[0], updated, entries[2]]);
+    assert.deepEqual(await stored(), expected);
+    await checkDuplicate();
+    assert.deepEqual(await stored(), expected);
+  });
+}
+
 test("手入力・予定メモの空IDや重複IDは選択したカードの操作を中断し原文を保つ", async t => {
   const entries = [
     personalEntry("same", "one", "10:00", "10:25"),
@@ -5635,19 +5769,23 @@ async function acceptAfterChange(page, selector, change) {
   }
 }
 
-test("削除確認中に別タブが同じIDの予定メモを更新したら承認後も保存しない", async t => {
-  const initial = JSON.stringify([personalEntry("id", "旧予定", "10:00", "10:25")]);
-  const { a, b, stored, checkConflict } = await settingTabs(t, "morimori_memos_tabs", initial);
-  await fillPersonalDraft(b, "memos", "未保存", "旧予定");
-  await fillPersonalDraft(a, "memos", "最新", "旧予定");
-  const raw = await acceptAfterChange(b, "#manual-entry-delete", async () => {
-    await submitPersonal(a);
-    return stored();
+for (const kind of ["manual", "memos"]) {
+  test(`削除確認中に別タブが同じIDの予定を更新したら承認後も保存しない（${kind}）`, async t => {
+    const hidden = personalEntry("retained", "非表示", "09:00", "09:25");
+    const initial = JSON.stringify([personalEntry("id", "旧予定", "10:00", "10:25"), hidden]);
+    const { a, b, stored, checkConflict } = await settingTabs(t, `morimori_${kind}_tabs`, initial);
+    await fillPersonalDraft(b, kind, "未保存", "旧予定");
+    await fillPersonalDraft(a, kind, "最新", "旧予定");
+    const raw = await acceptAfterChange(b, "#manual-entry-delete", async () => {
+      await submitPersonal(a);
+      return stored();
+    });
+    assert.equal(JSON.parse(raw)[0].name, "最新");
+    assert.deepEqual(JSON.parse(raw)[1], hidden);
+    await checkConflict(raw);
+    await checkPersonalDraft(b, "未保存");
   });
-  assert.equal(JSON.parse(raw)[0].name, "最新");
-  await checkConflict(raw);
-  await checkPersonalDraft(b, "未保存");
-});
+}
 
 test("ステージ一括解除の確認中に別タブが保存した調整を承認後も保つ", async t => {
   const initial = {

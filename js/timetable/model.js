@@ -296,30 +296,44 @@ function restoreAdjustments() {
   savedAdjustmentState = JSON.stringify(state.scheduleAdjustments);
 }
 
-function restorePersonalEntries() {
+// 保存用には全日・全範囲の行を残し、表示用には同じ行の参照だけを取り出す。
+function setPersonalEntries(storageKey, entries) {
   const validDayKeys = new Set(state.eventDays.map((day) => day.key));
-  const loadLocalEntries = (storageKey) => {
+  const visible = entries.filter((entry) =>
+    typeof entry?.id === "string" &&
+    typeof entry.name === "string" &&
+    (typeof entry.note === "string" || entry.note === undefined) &&
+    validDayKeys.has(entry.dayKey) &&
+    typeof entry.start === "string" && /^\d{2}:\d{2}$/.test(entry.start) &&
+    typeof entry.end === "string" && /^\d{2}:\d{2}$/.test(entry.end) &&
+    timeToMinutes(entry.start) >= state.eventStartMinute &&
+    timeToMinutes(entry.end) <= state.eventEndMinute &&
+    timeToMinutes(entry.start) < timeToMinutes(entry.end),
+  );
+  if (storageKey === state.memoStorageKey) {
+    state.savedScheduleMemos = entries;
+    state.scheduleMemos = visible;
+  } else {
+    state.savedManualEntries = entries;
+    state.manualEntries = visible;
+  }
+}
+
+function restorePersonalEntries() {
+  for (const storageKey of [state.manualStorageKey, state.memoStorageKey]) {
     try {
       const savedEntries = JSON.parse(readSetting(storageKey) || "[]");
-      return Array.isArray(savedEntries)
-        ? savedEntries.filter((entry) =>
-            typeof entry?.id === "string" &&
-            typeof entry?.name === "string" &&
-            (typeof entry?.note === "string" || entry?.note === undefined) &&
-            validDayKeys.has(entry?.dayKey) &&
-            /^\d{2}:\d{2}$/.test(entry?.start) &&
-            /^\d{2}:\d{2}$/.test(entry?.end) &&
-            timeToMinutes(entry.start) >= state.eventStartMinute &&
-            timeToMinutes(entry.end) <= state.eventEndMinute &&
-            timeToMinutes(entry.start) < timeToMinutes(entry.end),
-          )
-        : [];
+      setPersonalEntries(storageKey, Array.isArray(savedEntries) ? savedEntries : []);
     } catch {
-      return [];
+      setPersonalEntries(storageKey, []);
     }
-  };
-  state.manualEntries = loadLocalEntries(state.manualStorageKey);
-  state.scheduleMemos = loadLocalEntries(state.memoStorageKey);
+  }
+}
+
+export function savePersonalEntries(storageKey, entries) {
+  if (!saveSetting(storageKey, JSON.stringify(entries))) return false;
+  setPersonalEntries(storageKey, entries);
+  return true;
 }
 
 function createStages(stages) {
