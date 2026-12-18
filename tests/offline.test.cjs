@@ -5709,3 +5709,7 @@ test("版32からの更新失敗時は旧版を維持し、再試行後はオフ
 test("版33からの更新失敗時は旧版を維持し、再試行後はオフラインで新版のマイタイテ描画JSを使う", async t => {
   await checkShellUpgrade(t, 33, ["js/timetable/timeline.js"]);
 });
+
+test("版34からの更新失敗時は旧版を維持し、再試行後はオフラインで新版の出演者画面とJSを使う", async t => {
+  await checkShellUpgrade(t, 34, ["index.html", "js/timetable/app.js", "js/timetable/artists.js"]);
+});
