@@ -4203,6 +4203,98 @@ test("モーダルの操作中は日付・タブ・モード・調整に移れ�
   }
 });
 
+for (const restoration of ["履歴から復帰", "入力イベントなしで値を復元"]) {
+  test(`出演者検索は${restoration}しても一覧とクリア表示が入力欄に一致する`, async t => {
+    const { page, base } = await rangePage(t, new Map());
+    const eventUrl = base + "?event=tif-2016";
+    const search = page.locator("#artist-search");
+    const clear = page.locator("#search-clear-btn");
+    const listTab = page.locator("#tab-list");
+    const directory = page.locator("#artist-directory");
+    const rows = directory.locator(":scope > div > .divide-y > div");
+    const query = "グローバルライブ";
+    const assertAllArtists = async (value, count) => {
+      assert.equal(await search.inputValue(), value);
+      assert.equal(await rows.count(), count);
+      assert.equal(await clear.isVisible(), false);
+    };
+    const assertMatchingArtist = async () => {
+      assert.equal(await search.inputValue(), query);
+      assert.equal(await rows.count(), 1);
+      assert.equal(await rows.locator('[data-act-id="day1:ship-stage:tif16-024:13:05"]').count(), 1);
+      assert.equal(await clear.isVisible(), true);
+    };
+
+    await page.addInitScript(() => {
+      window.artistSearchInputEvents = 0;
+      document.addEventListener("input", event => {
+        if (event.target.id === "artist-search") window.artistSearchInputEvents++;
+      });
+      window.addEventListener("pageshow", event => {
+        window.artistSearchHistoryCache = event.persisted;
+      });
+    });
+    await page.goto(eventUrl);
+    await page.locator("#day-day1-btn").waitFor();
+    await listTab.click();
+    await assertAllArtists("", 131);
+    await search.fill("   ");
+    await assertAllArtists("   ", 131);
+    await search.fill(query);
+    await assertMatchingArtist();
+    await page.locator("#tab-schedule").click();
+    await listTab.click();
+    await assertMatchingArtist();
+
+    let restored;
+    if (restoration === "履歴から復帰") {
+      await page.getByRole("link", { name: "イベント一覧" }).click();
+      await page.waitForURL(base + "events.html");
+      await page.goBack();
+      await page.waitForURL(eventUrl);
+      await page.waitForFunction(() => typeof window.artistSearchHistoryCache === "boolean");
+      const history = await search.evaluate(input => ({
+        value: input.value,
+        navigation: performance.getEntriesByType("navigation")[0].type,
+        persisted: window.artistSearchHistoryCache,
+        inputEvents: window.artistSearchInputEvents,
+      }));
+      t.diagnostic(JSON.stringify(history));
+      if (!history.persisted) assert.equal(history.inputEvents, 0);
+      restored = history.value;
+    } else {
+      await page.reload();
+      await search.evaluate((input, value) => { input.value = value; }, query);
+      assert.equal(await page.evaluate(() => window.artistSearchInputEvents), 0);
+      restored = query;
+    }
+
+    await page.locator("#day-day1-btn").waitFor();
+    await listTab.click();
+    // 履歴で入力を復元しないブラウザーでも、欄と一覧の一致を確認する。
+    if (restored === "") {
+      await assertAllArtists("", 131);
+      await search.fill(query);
+    } else {
+      await assertMatchingArtist();
+    }
+    await page.locator("#day-day2-btn").click();
+    assert.equal(await search.inputValue(), query);
+    assert.equal(await rows.count(), 0);
+    assert.equal(await directory.getByText("一致する出演者がいません", { exact: true }).isVisible(), true);
+    assert.equal(await clear.isVisible(), true);
+    await clear.click();
+    await assertAllArtists("", 141);
+
+    await page.locator("#day-day1-btn").click();
+    await search.fill(query);
+    await page.reload();
+    await page.locator("#day-day1-btn").waitFor();
+    await listTab.click();
+    await assertAllArtists("", 131);
+  });
+}
+
 test("両日の調整があるときもステージの移動・中止・取消・解除は開いた日だけに反映する", async t => {
   const data = rangeEvent("modal-test");
   data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
