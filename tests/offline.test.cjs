@@ -2193,6 +2193,168 @@ test("出演者一覧と詳細は名称中の文字参照を原文どおり表�
   assert.equal(await readStorage("morimori.custom-event.literal-artist-names"), JSON.stringify(data));
 });
 
+test("出演者の出番は表示が重なる枠だけ曜日とステージ正式名を出す", async t => {
+  const data = rangeEvent("artist-slot-labels", null);
+  data.event.days = [["third", "木"], ["first", "土"], ["second", "月"]].map(([key, weekday]) =>
+    ({ key, date: { day: 1, weekday } }));
+  data.stages = [["music", "MUSIC"], ["music-stage", "MUSIC STAGE"], ["radio", "radio"],
+    ["radio-stage", "RADIO STAGE"]].map(([key, name]) => ({ key, name, category: "live" }));
+  const slot = (start, end) => ({ artistKey: "artist-a", start, end });
+  data.schedule = {
+    first: { "music-stage": [slot("10:00", "10:25"), slot("12:00", "12:25")],
+      music: [slot("10:00", "10:25")], radio: [slot("11:00", "11:25")] },
+    second: { music: [slot("10:00", "10:25")], "radio-stage": [slot("11:00", "11:25")] },
+    third: { music: [slot("10:00", "10:25")] },
+  };
+  assert.deepEqual(EventValidation.validate(data), []);
+
+  const { page } = await rangePage(t, new Map());
+  await importEvent(page, data);
+  await page.locator("#imported-events article").filter({ hasText: data.event.name }).getByText("タイテを開く").click();
+  await checkTimetable(page, data);
+  const directory = page.locator("#artist-directory");
+  const badges = directory.locator("[data-act-id]");
+  const artist = directory.getByText(data.artists[0].name, { exact: true });
+  const modal = page.locator("#artist-detail-modal");
+  const rows = modal.locator("#modal-schedule-list > div");
+  const close = modal.getByRole("button", { name: "閉じる", exact: true }).first();
+  const storedKey = `gg_fes_acts_${data.event.key}`;
+  const expected = {};
+  const checkSaved = async (id, level) => {
+    expected[id] = level;
+    await page.waitForFunction(([key, id, level]) => JSON.parse(localStorage.getItem(key))?.[id] === level,
+      [storedKey, id, level]);
+    assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), storedKey), expected);
+  };
+
+  await page.locator("#tab-list").click();
+  assert.deepEqual(await badges.allTextContents(), ["🎤MUSIC10:00〜10:25"]);
+  await page.locator("#day-first-btn").click();
+  const labels = await badges.allTextContents();
+  assert.match(labels[0], /1日\(土\).*MUSIC STAGE.*10:00〜10:25/s);
+  assert.match(labels[1], /1日\(土\).*MUSIC(?! STAGE).*10:00〜10:25/s);
+  assert.deepEqual(labels.slice(2), ["🎤radio11:00〜11:25", "🎤MUSIC12:00〜12:25"]);
+  await badges.filter({ hasText: "MUSIC STAGE" }).click();
+  await checkSaved("first:music-stage:artist-a:10:00", 1);
+  assert.deepEqual(await badges.allTextContents(), labels);
+  await artist.click();
+  const detail = await rows.allInnerTexts();
+  assert.deepEqual(detail.map(text => text.match(/\[.*?\]/)[0]),
+    ["[1日(木)]", "[1日(土)]", "[1日(土)]", "[1日(土)]", "[1日]", "[1日(月)]", "[1日(月)]"]);
+  assert.match(detail[1], /MUSIC STAGE/);
+  assert.match(detail[3], /radio/);
+  assert.match(detail[6], /RADIO STAGE/);
+  assert.doesNotMatch(detail[4], /MUSIC STAGE/);
+  await rows.filter({ hasText: "[1日(月)]" }).filter({ hasText: "10:00" }).click();
+  await checkSaved("second:music:artist-a:10:00", 1);
+  await close.click();
+  await modal.waitFor({ state: "hidden" });
+
+  const checkDays = async () => {
+    for (const [key, selected] of [["third", []], ["second", ["second:music:artist-a:10:00"]],
+      ["first", ["first:music-stage:artist-a:10:00"]]]) {
+      await page.locator(`#day-${key}-btn`).click();
+      assert.deepEqual(await badges.evaluateAll(items => items.filter(el => el.querySelector(".fa-star"))
+        .map(el => el.dataset.actId)), selected);
+    }
+  };
+  await checkDays();
+  await page.reload();
+  await checkTimetable(page, data);
+  await page.locator("#tab-list").click();
+  await checkDays();
+  assert.equal(await page.evaluate(key => localStorage.getItem(`morimori.custom-event.${key}`), data.event.key),
+    JSON.stringify(data));
+});
+
+test("出演者の出番は正式名と曜日が同じ調整枠も320pxで区別できる", async t => {
+  const data = rangeEvent("artist-slot-keys", null);
+  const name = `MUSIC | &copycat ${"LONGSTAGENAME".repeat(5)} STAGE`;
+  const otherStage = "music_stage-" + "longkey".repeat(10);
+  data.stages = [{ key: "main-stage", name, category: "live" }, { key: otherStage, name, category: "live" }];
+  data.event.days = ["day1", "day2"].map(key => ({ key, date: { day: 1, weekday: "土" } }));
+  const slot = (start, end) => ({ artistKey: "artist-a", start, end });
+  data.schedule = {
+    day1: { "main-stage": [slot("10:00", "10:25"), slot("11:00", "11:25")],
+      [otherStage]: [slot("10:00", "10:25")] },
+    day2: { "main-stage": [slot("10:00", "10:25")] },
+  };
+  assert.deepEqual(EventValidation.validate(data), []);
+
+  const { page } = await rangePage(t, new Map());
+  await importEvent(page, data);
+  await page.locator("#imported-events article").filter({ hasText: data.event.name }).getByText("タイテを開く").click();
+  await checkTimetable(page, data);
+  await page.locator("#schedule-adjust-toggle").click();
+  await page.locator("#stage-columns .cursor-pointer").filter({ hasText: "11:00-11:25" }).click();
+  const adjust = page.locator("#act-adjustment-modal");
+  await adjust.locator("#act-adjustment-start").fill("10:00");
+  await adjust.locator("#act-adjustment-end").fill("10:25");
+  await adjust.locator("[type=submit]").click();
+  await adjust.waitFor({ state: "hidden" });
+
+  await page.setViewportSize({ width: 320, height: 667 });
+  await page.locator("#tab-list").click();
+  const directory = page.locator("#artist-directory");
+  const modal = page.locator("#artist-detail-modal");
+  const schedule = modal.locator("#modal-schedule-list");
+  const mainKey = "day1:main-stage";
+  const longKey = `day1:${otherStage}`;
+  const badge = directory.locator("[data-act-id]").filter({ hasText: longKey });
+  const assertContained = async (container, control) => {
+    assert.equal(await container.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    const bounds = await container.boundingBox();
+    const rect = await control.boundingBox();
+    assert.ok(rect.width > 0 && rect.height > 0);
+    assert.ok(rect.x >= bounds.x - 1 && rect.x + rect.width <= bounds.x + bounds.width + 1);
+  };
+  const checkStored = async expected => {
+    await page.waitForFunction(([key, count]) =>
+      Object.keys(JSON.parse(localStorage.getItem(`gg_fes_acts_${key}`)) || {}).length === count,
+    [data.event.key, Object.keys(expected).length]);
+    assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(`gg_fes_acts_${key}`)), data.event.key),
+      expected);
+  };
+
+  assert.deepEqual((await directory.locator("[data-act-id]").allInnerTexts())
+    .map(text => [text.includes(name), text.includes("1日(土)"), text.includes("10:00〜10:25")]),
+    Array.from({ length: 3 }, () => [true, true, true]));
+  await assertContained(directory, badge.getByText(longKey, { exact: false }));
+  await assertContained(directory, badge.getByText("10:00〜10:25", { exact: true }));
+  await badge.getByText(name, { exact: false }).click();
+  const selected = { [`${longKey}:artist-a:10:00`]: 1 };
+  await checkStored(selected);
+  await assertContained(directory, badge.locator(".fa-star"));
+
+  await directory.getByText(data.artists[0].name, { exact: true }).click();
+  const rows = schedule.locator(":scope > div");
+  const byKey = (key, start) => rows.filter({ hasText: key }).filter({ hasText: `当初 ${start}` });
+  const original = byKey(mainKey, "10:00");
+  const adjusted = byKey(mainKey, "11:00");
+  const otherDay = byKey("day2:main-stage", "10:00");
+  const longStage = byKey(longKey, "10:00");
+  for (const row of [original, adjusted, longStage, otherDay]) {
+    for (const label of ["[1日(土)]", name, "10:00", "〜 10:25"]) {
+      await assertContained(schedule, row.getByText(label, { exact: !["[1日(土)]", name].includes(label) }));
+    }
+    await assertContained(schedule, row.getByText("当初", { exact: false }));
+    await assertContained(schedule, row.locator(":scope > div").last());
+  }
+  assert.match(await adjusted.innerText(), /変更/);
+  await adjusted.click();
+  selected[`${mainKey}:artist-a:11:00`] = 1;
+  await checkStored(selected);
+  await otherDay.click();
+  selected["day2:main-stage:artist-a:10:00"] = 1;
+  await checkStored(selected);
+  await page.reload();
+  await checkTimetable(page, data);
+  await page.locator("#tab-list").click();
+  await directory.getByText(data.artists[0].name, { exact: true }).click();
+  assert.deepEqual(await Promise.all([original, adjusted, longStage, otherDay].map(row => row.locator(".fa-star").count())),
+    [0, 1, 1, 1]);
+});
+
 test("同期スクロールは両表のNOW線の確定位置を使う", async t => {
   const allDay = rangeEvent("clock-all-day", { start: "00:00", end: "23:59" });
   for (const key of ["second", "third", "fourth"]) {

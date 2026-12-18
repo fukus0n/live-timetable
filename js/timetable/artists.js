@@ -1,4 +1,4 @@
-import { $, escapeHtml, formatTime, getStageIcon, showModal, hideModal, isModalOpen } from "./ui.js";
+import { $, escapeHtml, formatTime, minutesToTime, getStageIcon, showModal, hideModal, isModalOpen } from "./ui.js";
 import { state, cancelPendingSettingChange } from "./model.js";
 import { toggleActSelect } from "./selection.js";
 
@@ -32,6 +32,47 @@ export function closeArtistDetailModal() {
   }, 150);
 }
 
+function duplicateLabels(keys) {
+  const seen = new Set();
+  const duplicates = new Set();
+  for (const key of keys) {
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  return duplicates;
+}
+
+function getScheduleLabels(acts, isDetail) {
+  const visibleName = name => name.replace(/[ \t\r\n\f]+/g, " ").replace(/^ | $/g, "");
+  const labels = acts.map(act => {
+    const stage = state.stages[act.stageId];
+    const { date } = state.eventDays.find(day => day.key === act.dayKey);
+    const start = formatTime(act.sh, act.sm);
+    const end = formatTime(act.eh, act.em);
+    const shortName = stage.name.replace(" STAGE", "");
+    // 詳細の短縮名は CSS で大文字になる。★や変更・中止の状態は枠の識別に使わない。
+    const shortKey = JSON.stringify([isDetail ? date.day : null, stage.category,
+      visibleName(isDetail ? shortName.toUpperCase() : shortName), start, end]);
+    return { act, stage, date, start, end, shortName, shortKey };
+  });
+  const duplicateShortNames = duplicateLabels(labels.map(label => label.shortKey));
+  const expandedKeys = new Map();
+  for (const { act, stage, date, start, end, shortKey } of labels) {
+    if (duplicateShortNames.has(shortKey)) {
+      expandedKeys.set(act.id, JSON.stringify([date.day, date.weekday, stage.category, visibleName(stage.name), start, end]));
+    }
+  }
+  const duplicateFullNames = duplicateLabels(expandedKeys.values());
+  return labels.map(({ act, stage, date, start, end, shortName }) => {
+    const expanded = expandedKeys.has(act.id);
+    const identifier = duplicateFullNames.has(expandedKeys.get(act.id))
+      ? `${act.dayKey}:${stage.key} · 当初 ${minutesToTime(act.originalStartMinute)}`
+      : "";
+    const dayLabel = expanded ? `${date.day}日(${date.weekday})` : `${date.day}日`;
+    return { act, stage, start, end, expanded, identifier, dayLabel, stageName: expanded ? stage.name : shortName };
+  });
+}
+
 function renderModalScheduleList(groupId) {
   const listContainer = $("modal-schedule-list");
   listContainer.innerHTML = "";
@@ -48,8 +89,7 @@ function renderModalScheduleList(groupId) {
       return dayOrderA - dayOrderB || a.startMin - b.startMin;
     });
 
-  allActs.forEach((act) => {
-    const stage = state.stages[act.stageId];
+  getScheduleLabels(allActs, true).forEach(({ act, stage, start, end, expanded, identifier, dayLabel, stageName }) => {
     const level = state.selectedActMap.get(act.id) || 0;
     const isOtherDay = act.dayKey !== state.currentDay;
     const item = document.createElement("div");
@@ -69,19 +109,23 @@ function renderModalScheduleList(groupId) {
         : level === 1
           ? "bg-amber-200 text-amber-600 border-amber-300 w-8"
           : "bg-white text-slate-300 border-slate-200 w-8";
-    const day = state.eventDays.find((item) => item.key === act.dayKey);
-    const dayStr = `[${day.date.day}日] ${act.isCancelled ? "中止" : act.isTimeAdjusted ? "変更" : ""}`;
+    const dayStr = `[${dayLabel}] ${act.isCancelled ? "中止" : act.isTimeAdjusted ? "変更" : ""}`;
+    const stageLayout = expanded ? 'style="overflow-wrap: anywhere"' : "";
+    const sourceLabel = identifier
+      ? `<div class="mt-0.5 text-[8px] font-bold text-slate-500" style="overflow-wrap: anywhere">${escapeHtml(identifier)}</div>`
+      : "";
 
     item.innerHTML = `
     <div class="flex items-center gap-3 min-w-0 flex-1 pointer-events-none">
       <div class="text-center shrink-0">
-        <div class="font-outfit font-black text-xs text-slate-800">${formatTime(act.sh, act.sm)}</div>
-        <div class="text-[9px] text-slate-400">〜 ${formatTime(act.eh, act.em)}</div>
+        <div class="font-outfit font-black text-xs text-slate-800">${start}</div>
+        <div class="text-[9px] text-slate-400">〜 ${end}</div>
       </div>
       <div class="h-6 w-px bg-slate-200"></div>
       <div class="min-w-0 flex-1">
         <div class="text-[8px] font-bold text-slate-400">${dayStr}</div>
-        <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white uppercase">${icon} ${escapeHtml(stage.name.replace(" STAGE", ""))}</span>
+        <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white${expanded ? "" : " uppercase"}" ${stageLayout}>${icon} ${escapeHtml(stageName)}</span>
+        ${sourceLabel}
       </div>
     </div>
     <div class="h-8 min-w-[32px] rounded-full border flex items-center justify-center transition-all shrink-0 pointer-events-none ${btnClass}">
@@ -189,9 +233,8 @@ export function renderArtistDirectory() {
       const isAnyLevel2 = levels.some((x) => x === 2);
       const isAnySelected = levels.some((x) => x > 0);
 
-      const summaryHTML = acts
-        .map((act) => {
-          const stage = state.stages[act.stageId];
+      const summaryHTML = getScheduleLabels(acts, false)
+        .map(({ act, stage, start, end, expanded, identifier, dayLabel, stageName }) => {
           const level = state.selectedActMap.get(act.id) || 0;
           const borderClass =
             level === 2
@@ -211,9 +254,13 @@ export function renderArtistDirectory() {
             : act.isTimeAdjusted
               ? `<span class="rounded bg-amber-100 px-1 text-amber-700">変更</span>`
               : "";
+          const sourceLabel = identifier ? `<span class="block">${escapeHtml(identifier)}</span>` : "";
+          const stageLabel = expanded
+            ? `<span class="min-w-0 leading-tight" style="overflow-wrap: anywhere"><span class="block">[${dayLabel}] ${icon} ${escapeHtml(stageName)}</span>${sourceLabel}</span>`
+            : `<span>${icon}${escapeHtml(stageName)}</span>`;
 
           // バッジタップでその出番だけトグル
-          return `<span data-act-id="${act.id}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] leading-none ${stage.bg} ${stage.text} border ${borderClass} ${act.isCancelled ? "opacity-60" : ""} mr-1 mt-1 shrink-0 cursor-pointer hover:brightness-95 transition-all">${indicator}<span>${icon}${escapeHtml(stage.name.replace(" STAGE", ""))}</span><span class="font-outfit">${formatTime(act.sh, act.sm)}〜${formatTime(act.eh, act.em)}</span>${scheduleStatus}</span>`;
+          return `<span data-act-id="${act.id}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] leading-none ${stage.bg} ${stage.text} border ${borderClass} ${act.isCancelled ? "opacity-60" : ""} mr-1 mt-1 shrink-0 cursor-pointer hover:brightness-95 transition-all${expanded ? " max-w-full" : ""}">${indicator}${stageLabel}<span class="font-outfit${expanded ? " shrink-0" : ""}">${start}〜${end}</span>${scheduleStatus}</span>`;
         })
         .join("");
 
