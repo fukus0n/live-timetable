@@ -5109,6 +5109,112 @@ for (const [label, index, adjustment, change, minutes] of [
   });
 }
 
+test("ステージ調整は当初の同時刻・同名の範囲候補を識別し、選んだ枠だけを移動する", async t => {
+  const data = rangeEvent("duplicate-stage-labels");
+  const [first] = data.schedule.day1["main-stage"];
+  const slot = (artistKey, end) => ({ ...first, artistKey, end });
+  const later = { ...first, start: "11:00", end: "11:25" };
+  const last = { ...first, start: "12:00", end: "12:25" };
+  data.artists.push(
+    { key: "artist-b", name: "出演者名" },
+    { key: "artist-c", name: "出演者名 " },
+    { key: "artist-d", name: "別の出演者" },
+  );
+  data.stages.push({ key: "sub-stage", name: "サブステージ", category: "live" });
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day1["main-stage"] = [
+    first, last, slot("artist-b", "10:43"), slot("artist-c", "10:25"), slot("artist-d", "10:25"), later,
+  ];
+  data.schedule.day1["sub-stage"] = [later];
+  data.schedule.day2 = { "main-stage": [last], "sub-stage": [] };
+  assert.deepEqual(EventValidation.validate(data), []);
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const storageKey = `morimori_adjustments_${data.event.key}`;
+  const initial = { acts: { [firstAdjustment]: { startOffset: 15, endOffset: 10 } }, stages: {} };
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), [storageKey, JSON.stringify(initial)]);
+  await page.goto(base + "?event=" + data.event.key);
+  await checkTimetable(page, data);
+
+  const mainStage = page.locator("#stage-columns > div").filter({ hasText: "メインステージ" });
+  const options = [
+    ["day1:main-stage:artist-a:10:00", "10:00〜10:25（artist-a） 出演者名"],
+    ["day1:main-stage:artist-b:10:00", "10:00〜10:43 出演者名"],
+    ["day1:main-stage:artist-c:10:00", "10:00〜10:25（artist-c） 出演者名"],
+    ["day1:main-stage:artist-d:10:00", "10:00 別の出演者"],
+    ["day1:main-stage:artist-a:11:00", "11:00 出演者名"],
+    ["day1:main-stage:artist-a:12:00", "12:00 出演者名"],
+  ];
+  const checkOptions = async () => {
+    await page.locator("#schedule-adjust-toggle").click();
+    await mainStage.getByRole("button", { name: "調整", exact: true }).click();
+    for (const [id, initialIndex] of [["shift-from", 0], ["shift-to", options.length - 1]]) {
+      const select = page.locator(`#${id}`);
+      assert.deepEqual(await select.locator("option").evaluateAll(items => items.map(item => [item.value, item.text])), options);
+      assert.equal(await select.inputValue(), options[initialIndex][0]);
+    }
+  };
+  assert.match(await mainStage.textContent(), /10:15-10:35/);
+  await checkOptions();
+  for (const id of ["shift-from", "shift-to"]) {
+    await page.locator(`#${id}`).selectOption({ label: options[1][1] });
+  }
+  await shiftStageBy(page, 10);
+  await page.locator("#alert-text").filter({ hasText: "1枠を10分遅らせました" }).waitFor();
+  const expected = {
+    ...initial,
+    acts: { ...initial.acts, "day1:main-stage:artist-b:10:0:10:43": { startOffset: 10, endOffset: 10 } },
+  };
+  const checkSaved = async () => {
+    assert.deepEqual(JSON.parse(await page.evaluate(key => localStorage.getItem(key), storageKey)), expected);
+    await mainStage.getByText("10:10-10:53", { exact: true }).waitFor();
+    assert.match(await mainStage.textContent(), /10:15-10:35/);
+  };
+  await checkSaved();
+  await page.reload();
+  await checkTimetable(page, data);
+  await checkSaved();
+  await checkOptions();
+});
+
+test("ステージ調整は当初の同時刻の出演者キーと別名を区別して枠を選択できる", async t => {
+  const data = rangeEvent("stage-label-key-collision");
+  const [first] = data.schedule.day1["main-stage"];
+  const candidates = [
+    ["east", "Band", "10:25", "10:00〜10:25（east） Band"],
+    ["west", "Band", "10:25", "10:00〜10:25（west） Band"],
+    ["guest", "Band（east）", "10:25", "10:00〜10:25 Band（east）"],
+    ["other", "Band（east）", "10:43", "10:00〜10:43 Band（east）"],
+  ];
+  data.artists = candidates.map(([key, name]) => ({ key, name }));
+  data.schedule.day1["main-stage"] = candidates.map(([artistKey, , end]) => ({ ...first, artistKey, end }));
+  assert.deepEqual(EventValidation.validate(data), []);
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  await page.goto(base + "?event=" + data.event.key);
+  await checkTimetable(page, data);
+
+  await page.locator("#schedule-adjust-toggle").click();
+  await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  const options = candidates.map(([key, , , label]) => [`day1:main-stage:${key}:10:00`, label]);
+  for (const id of ["shift-from", "shift-to"]) {
+    const select = page.locator(`#${id}`);
+    assert.deepEqual(await select.locator("option").evaluateAll(items => items.map(item => [item.value, item.text])), options);
+    await select.selectOption({ label: options[2][1] });
+    assert.equal(await select.inputValue(), options[2][0]);
+  }
+  await shiftStageBy(page, 10);
+  await page.locator("#alert-text").filter({ hasText: "1枠を10分遅らせました" }).waitFor();
+  const storageKey = `morimori_adjustments_${data.event.key}`;
+  const expected = { acts: { "day1:main-stage:guest:10:0:10:25": { startOffset: 10, endOffset: 10 } }, stages: {} };
+  const checkSaved = async () => {
+    assert.deepEqual(JSON.parse(await page.evaluate(key => localStorage.getItem(key), storageKey)), expected);
+    await page.locator("#stage-columns").getByText("10:10-10:35", { exact: true }).waitFor();
+  };
+  await checkSaved();
+  await page.reload();
+  await checkTimetable(page, data);
+  await checkSaved();
+});
+
 test("保存済みの当日外調整を除外しても00:00と23:59の調整を復元する", async t => {
   const { page, open, cards, stored, reload } = await adjustmentPage(t);
   const raw = JSON.stringify({
