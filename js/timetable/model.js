@@ -14,6 +14,7 @@ export const state = {
   stages: [],
   eventDays: [],
   selectedActMap: new Map(),
+  unmatchedSelections: new Map(),
   visibleStageIds: new Set(),
   activeTab: "schedule",
   scheduleMode: "all",
@@ -197,11 +198,20 @@ function makeSlots(schedule, stageIds) {
 }
 
 function restoreSelections() {
+  state.selectedActMap.clear();
+  state.unmatchedSelections.clear();
   try {
     const saved = JSON.parse(readSetting(state.selectionStorageKey) || "{}");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
+    for (const [id, level] of Object.entries(saved)) {
+      if (level === 1 || level === 2) state.unmatchedSelections.set(id, level);
+    }
     for (const { id, legacyId } of originalSlots) {
-      const level = saved?.[id] ?? saved?.[legacyId];
+      const level = saved[id] ?? saved[legacyId];
       if (level === 1 || level === 2) state.selectedActMap.set(id, level);
+      // 現行値が優先された旧IDも照合済み。明示解除後に復活させない。
+      state.unmatchedSelections.delete(id);
+      state.unmatchedSelections.delete(legacyId);
     }
   } catch {
     showToast("保存済みの★を読み込めませんでした。");

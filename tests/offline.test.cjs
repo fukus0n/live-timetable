@@ -363,6 +363,130 @@ function rangeCatalog(...events) {
   ]);
 }
 
+const selectionA = "day1:main-stage:artist-a:01:12";
+const selectionC = "day1:main-stage:artist-a:10:00";
+
+function selectionEvent(version) {
+  const data = rangeEvent("selection", { start: "01:00", end: "22:00" });
+  data.event.name += " " + version;
+  if (version !== "削除") {
+    data.schedule.day1["main-stage"].unshift({
+      artistKey: "artist-a",
+      start: version === "開始変更" ? "01:15" : "01:12",
+      end: version === "終了変更" ? "01:45" : "01:32",
+    });
+  }
+  return data;
+}
+
+const savedSelections = page => page.evaluate(() => JSON.parse(localStorage.gg_fes_acts_selection));
+
+async function changeSelection(page, id, level) {
+  const badge = page.locator(`#artist-directory [data-act-id="${id}"]`);
+  await badge.click();
+  await page.waitForFunction(([id, level]) =>
+    document.querySelectorAll(`#artist-directory [data-act-id="${id}"] .fa-star`).length === level, [id, level]);
+}
+
+for (const change of ["開始変更", "削除", "終了変更"]) {
+  test(`取込置換で${change}後も別枠の★保存で未照合の★を失わず、元版で復元する`, async t => {
+    const { page, base } = await rangePage(t, new Map());
+    const original = selectionEvent("元版");
+    const updated = selectionEvent(change);
+    page.on("dialog", dialog => dialog.accept());
+    const open = async (data, a, c) => {
+      await page.goto(base + "events.html");
+      await importEvent(page, data);
+      await page.locator("#imported-events article").filter({ hasText: data.event.name }).getByText("タイテを開く").click();
+      await checkTimetable(page, data, 60);
+      const ids = [...(a ? [selectionA] : []), ...(c ? [selectionC] : [])];
+      assert.equal(await page.locator("#check-counter").textContent(), `選択中: ${ids.length}枠`);
+      await page.locator("#schedule-mode-my").click();
+      assert.deepEqual(await page.locator("#my-schedule-list [data-act-id]").evaluateAll(
+        items => items.map(item => item.dataset.actId)), ids);
+      await page.locator("#tab-list").click();
+      await page.locator("#artist-directory").getByText("出演者名", { exact: true }).click();
+      const rows = page.locator("#modal-schedule-list > div");
+      await rows.first().waitFor();
+      assert.equal(await rows.filter({ hasText: "01:12" }).locator(".fa-star").count(), a);
+      assert.equal(await rows.filter({ hasText: "10:00" }).locator(".fa-star").count(), c);
+      assert.equal(await rows.locator(".fa-star").count(), a + c);
+      await page.locator("#artist-detail-modal button[aria-label=閉じる]").click();
+      await page.locator("#artist-detail-modal").waitFor({ state: "hidden" });
+    };
+    await open(original, 0, 0);
+    await changeSelection(page, selectionA, 1);
+    await changeSelection(page, selectionA, 2);
+    const visibleA = change === "終了変更" ? 2 : 0;
+    await open(updated, visibleA, 0);
+    await open(original, 2, 0);
+    await open(updated, visibleA, 0);
+    for (const level of [1, 2]) {
+      await changeSelection(page, selectionC, level);
+      assert.deepEqual(await savedSelections(page), { [selectionA]: 2, [selectionC]: level });
+    }
+    await open(original, 2, 2);
+    await changeSelection(page, selectionA, 0);
+    await open(updated, 0, 2);
+    await open(original, 0, 2);
+    assert.deepEqual(await savedSelections(page), { [selectionC]: 2 });
+  });
+}
+
+test("未照合の旧★と現行★を保持し、一意な旧★の移行・解除で無関係な★を消さない", async t => {
+  const original = selectionEvent("元版");
+  const overrides = rangeCatalog(selectionEvent("削除"));
+  const { page, base } = await rangePage(t, overrides);
+  const legacy = "d1_0_artist-a_112";
+  const other = { "day1:main-stage:artist-a:12:00": 1 };
+  const initial = { ...other, [selectionA]: 2, [legacy]: 1 };
+  const open = async saved => {
+    if (saved) await page.evaluate(value => localStorage.gg_fes_acts_selection = JSON.stringify(value), saved);
+    await page.goto(base + "?event=selection");
+    await page.locator("#stage-columns .cursor-pointer").first().waitFor();
+    await page.locator("#tab-list").click();
+  };
+  await open(initial);
+  await changeSelection(page, selectionC, 1);
+  assert.deepEqual(await savedSelections(page), { ...initial, [selectionC]: 1 });
+  overrides.set("data/selection.json", JSON.stringify(original));
+  await open();
+  await changeSelection(page, selectionA, 0);
+  assert.deepEqual(await savedSelections(page), { ...other, [selectionC]: 1 });
+  await open({ ...other, [legacy]: 2 });
+  await changeSelection(page, selectionC, 1);
+  assert.deepEqual(await savedSelections(page), { ...other, [selectionA]: 2, [selectionC]: 1 });
+  await open({ ...other, [legacy]: 2 });
+  await changeSelection(page, selectionA, 0);
+  assert.deepEqual(await savedSelections(page), other);
+});
+
+test("収録の更新とオフライン再読込を往復しても未照合の★を別枠の保存で失わない", async t => {
+  const original = selectionEvent("元版");
+  const overrides = rangeCatalog(original);
+  const { page, base } = await rangePage(t, overrides, "allow");
+  await page.locator("#offline-storage-summary").filter({ hasText: "1/1 件のデータをオフライン保存済み" }).waitFor();
+  await page.goto(base + "?event=selection");
+  await checkTimetable(page, original, 60);
+  await page.locator("#stage-columns .cursor-pointer").first().click();
+  const update = async data => {
+    overrides.set("data/selection.json", JSON.stringify(data));
+    await page.context().setOffline(false);
+    await page.locator("#check-event-updates").click();
+    await page.locator("#reload-updated-event").waitFor();
+    await page.context().setOffline(true);
+    await page.locator("#reload-updated-event").click();
+    await checkTimetable(page, data, 60);
+  };
+  await update(selectionEvent("開始変更"));
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 0枠");
+  await page.locator("#stage-columns .cursor-pointer").last().click();
+  assert.deepEqual(await savedSelections(page), { [selectionA]: 1, [selectionC]: 1 });
+  await update(original);
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 2枠");
+  assert.equal(await page.locator("#stage-columns .fa-star").count(), 2);
+});
+
 test("閉じたエリアパネルを操作できず、開閉と選択が画面を往復しても揃う", async t => {
   const data = rangeEvent("area-test");
   data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
@@ -3604,7 +3728,7 @@ test("ステージ一括解除の確認中に別タブが保存した調整を�
 
 test("別タブとの原文比較は空白の差も検出し、直前取得・書込例外後も旧★を失わず再試行できる", async t => {
   const key = "gg_fes_acts_tabs";
-  const raw = '{ "d1_0_artist-a_100": 1 }';
+  const raw = '{ "d1_0_artist-a_100": 1, "day1:main-stage:artist-a:01:12": 2 }';
   const { a, b, stored, checkConflict } = await settingTabs(t, key, raw);
   const select = () => b.locator("#stage-columns .cursor-pointer").nth(1).click();
   const changed = JSON.stringify(JSON.parse(raw));
@@ -3630,7 +3754,7 @@ test("別タブとの原文比較は空白の差も検出し、直前取得・�
     assert.equal(await b.locator("#stage-columns .fa-star").count(), 1);
   }
   await select();
-  assert.deepEqual(JSON.parse(await stored()), { "day1:main-stage:artist-a:10:00": 1, "day1:main-stage:artist-a:11:00": 1 });
+  assert.deepEqual(JSON.parse(await stored()), { [selectionA]: 2, [selectionC]: 1, "day1:main-stage:artist-a:11:00": 1 });
 });
 
 test("版27からの更新失敗時は旧一覧を維持し、再試行後は取込と4種類の設定をオフラインで復元する", async t => {
