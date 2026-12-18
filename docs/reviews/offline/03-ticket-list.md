@@ -6,10 +6,10 @@
 
 | 順 | チケット | 状態 | 優先度 | 難易度 | 依存先 | ④担当 |
 |---|---|---|---|---|---|---|
-| 1 | [T-001 世代切替中に有効な収録データを照合する](tickets/T-001.md) | 着手可 | 高 | 高 | なし | `tt-senior-developer`（GPT-6.3 Astra / High） |
-| 2 | [T-002 表示中の収録と保存済みの収録を比較する](tickets/T-002.md) | 未着手 | 高 | 高 | T-001 | `tt-senior-developer`（GPT-6.3 Astra / High） |
-| 3 | [T-003 起動時に同じ収録の新本文パスを一度だけ確認する](tickets/T-003.md) | 未着手 | 中 | 中 | T-001、T-002 | `tt-developer`（GPT-6.2 Sol / High） |
-| 4 | [T-004 版38から39への導入とオフライン利用を検証する](tickets/T-004.md) | 未着手 | 高 | 高 | T-001〜T-003 | `tt-senior-developer`（GPT-6.3 Astra / High） |
+| 1 | [T-001 世代切替中に有効な収録データを照合する](tickets/T-001.md) | ⑤差戻し後の④修正・検証済み（対象20件・全210件合格）、⑤再レビュー待ち | 高 | 高 | なし | `tt-senior-developer`（GPT-6.3 Astra / High） |
+| 2 | [T-002 表示中の収録と保存済みの収録を比較する](tickets/T-002.md) | ④修正・検証済み（全185件合格）、⑤待ち | 高 | 高 | T-001 | `tt-senior-developer`（GPT-6.3 Astra / High） |
+| 3 | [T-003 起動時に同じ収録の新本文パスを一度だけ確認する](tickets/T-003.md) | ④修正・検証済み（全200件合格）、⑤待ち | 中 | 中 | T-001、T-002 | `tt-developer`（GPT-6.2 Sol / High） |
+| 4 | [T-004 版38から39への導入とオフライン利用を検証する](tickets/T-004.md) | ④修正・検証済み（全201件と実資材3件合格）、⑤待ち | 高 | 高 | T-001〜T-003 | `tt-senior-developer`（GPT-6.3 Astra / High） |
 | 保留 | [T-005 更新後の再読込先と掲載終了時の案内を決める](tickets/T-005.md) | 回答待ち | 中 | 中 | T-002、利用者の回答 | 承認後 `tt-developer`（GPT-6.2 Sol / High） |
 
 ## 指摘への対応
