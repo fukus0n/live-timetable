@@ -27,8 +27,8 @@ import {
   updateSimulationTime,
   onSliderInput,
   toggleRealtimeMode,
-  scrollToCurrentTime,
-  scrollToMyGridCurrentTime,
+  cancelRealtimeScroll,
+  scheduleRealtimeScroll,
 } from "./clock.js";
 import { cancelCardPress, createTimeAxis, renderGrid, renderMySchedule } from "./timeline.js";
 import {
@@ -107,8 +107,11 @@ function renderCurrentView() {
   updateCounter();
   if (state.activeTab === "list") renderArtistDirectory();
   else if (state.activeTab === "memos") renderScheduleMemos();
-  else if (state.scheduleMode === "my") renderMySchedule();
-  else renderGrid();
+  else if (state.scheduleMode === "my") {
+    renderMySchedule();
+    // リストや★のない日を経て同じ表に戻っても、離脱前の予約は使わない。
+    if ($("my-schedule-grid-container").classList.contains("hidden")) cancelRealtimeScroll();
+  } else renderGrid();
 }
 
 window.__morimoriStartupStarted = true;
@@ -177,10 +180,7 @@ function switchTab(tab) {
   state.activeTab = tab;
   updateNavigation();
   renderCurrentView();
-  if (tab === "schedule" && state.isRealtimeMode) {
-    if (state.scheduleMode === "all") setTimeout(scrollToCurrentTime, 100);
-    else if (state.myScheduleStyle === "grid") setTimeout(scrollToMyGridCurrentTime, 100);
-  }
+  scheduleRealtimeScroll(100);
 }
 
 function switchScheduleMode(mode) {
@@ -191,6 +191,7 @@ function switchScheduleMode(mode) {
 function toggleScheduleAdjustMode() {
   setAdjustMode(!state.isScheduleAdjustMode);
   if (state.isScheduleAdjustMode) {
+    if (state.scheduleMode === "my") cancelRealtimeScroll();
     state.scheduleMode = "all";
     updateNavigation();
     showToast("ステージ名でまとめて調整、出演枠で個別に調整できます");
@@ -234,7 +235,7 @@ function changeMyStyleView(style) {
     `px-2.5 py-1 rounded-md transition-all ${isList ? "bg-white text-purple-600 shadow-xs" : "text-slate-500 hover:text-purple-600"}`;
   $("my-style-grid-btn").className =
     `px-2.5 py-1 rounded-md transition-all ${!isList ? "bg-white text-purple-600 shadow-xs" : "text-slate-500 hover:text-purple-600"}`;
-  renderMySchedule();
+  renderCurrentView();
 }
 
 function updateCounter() {

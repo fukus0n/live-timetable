@@ -1125,6 +1125,137 @@ test("同期スクロールは両表のNOW線の確定位置を使う", async t 
   });
 });
 
+test("同期スクロールの予約は解除・離脱・置き換えで取り消す", async t => {
+  const data = rangeEvent("clock-cancel");
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day2 = {};
+  const base = await startServer(t, rangeCatalog(data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  async function open(t) {
+    const page = await browser.newPage({
+      serviceWorkers: "block", timezoneId: "Asia/Tokyo", viewport: { width: 390, height: 650 },
+    });
+    t.after(() => page.close());
+    page.setDefaultTimeout(10000);
+    await page.goto(base + "?event=clock-cancel");
+    await checkTimetable(page, data);
+    await page.clock.install({ time: new Date("2026-01-01T17:34:00+09:00") });
+    await page.clock.pauseAt(new Date("2026-01-01T17:35:58+09:00"));
+    await page.evaluate(() => {
+      const start = Date.now();
+      const calls = [];
+      const active = new Set();
+      let peak = 0;
+      const { setInterval, clearInterval } = window;
+      window.setInterval = (fn, ms, ...args) => {
+        const id = setInterval(fn, ms, ...args);
+        if (ms === 1000) active.add(id);
+        peak = Math.max(peak, active.size);
+        return id;
+      };
+      window.clearInterval = id => {
+        active.delete(id);
+        clearInterval(id);
+      };
+      for (const [name, id] of [["all", "timeline-scroll-container"], ["my", "my-grid-scroll-container"]]) {
+        const el = document.getElementById(id);
+        const scrollTo = el.scrollTo.bind(el);
+        el.scrollTo = options => {
+          calls.push([name, Date.now() - start, el.clientHeight > 0]);
+          scrollTo(options);
+        };
+      }
+      window.clockStatus = () => ({
+        calls, peak, timers: active.size,
+        mode: document.getElementById("realtime-btn-text").textContent,
+        slider: document.getElementById("time-slider").value,
+        time: document.getElementById("simulation-time-display").textContent,
+      });
+    });
+    const click = (...ids) => page.evaluate(ids => {
+      for (const id of ids) document.getElementById(id).click();
+    }, ids);
+    const check = async (calls, manualTime) => {
+      await page.clock.runFor(2100);
+      const time = manualTime || "17:36";
+      const [hours, minutes] = time.split(":").map(Number);
+      assert.deepEqual(await page.evaluate(() => window.clockStatus()), {
+        calls, peak: 1, timers: manualTime ? 0 : 1,
+        mode: manualTime ? "現在時刻" : "同期中", time, slider: String(hours * 60 + minutes),
+      });
+    };
+    return { page, click, check };
+  }
+
+  for (const button of [true, false]) {
+    await t.test(button ? "ボタンで解除" : "スライダーで解除", async t => {
+      const { page, check } = await open(t);
+      await page.locator("#realtime-btn").click();
+      if (button) await page.locator("#realtime-btn").click();
+      else await page.locator("#time-slider").press("ArrowLeft");
+      await check([], button ? "17:35" : "17:34");
+    });
+  }
+
+  for (const next of ["realtime-btn", "tab-list", "tab-memos"]) {
+    await t.test("復帰直後の " + next + " で復帰予約を破棄", async t => {
+      const { page, click, check } = await open(t);
+      await click("realtime-btn");
+      await page.clock.runFor(300);
+      await click("tab-list", "tab-schedule", next);
+      await check([["all", 200, true]], next === "realtime-btn" ? "17:35" : undefined);
+    });
+  }
+
+  await t.test("解除して再開した場合は新しい開始予約だけを実行", async t => {
+    const { page, click, check } = await open(t);
+    await click("realtime-btn");
+    await page.clock.runFor(50);
+    await click("realtime-btn", "realtime-btn");
+    await check([["all", 250, true]]);
+  });
+
+  await t.test("調整で全体表に戻るとマイタイテ表の予約を破棄し、再読込後も★を保持", async t => {
+    const { page, click, check } = await open(t);
+    const card = page.locator("#stage-columns .cursor-pointer").first();
+    await card.click();
+    const saved = await page.evaluate(() => ({ ...localStorage }));
+    await click("schedule-mode-my", "my-style-grid-btn", "schedule-mode-all");
+    await click("realtime-btn", "schedule-mode-my", "schedule-adjust-toggle");
+    assert.equal(await page.locator("#timeline-scroll-container").isVisible(), true);
+    await check([]);
+    await page.reload();
+    await checkTimetable(page, data);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), saved);
+    assert.equal(await card.locator(".fa-star").count(), 1);
+    assert.equal(await page.locator("#realtime-btn-text").textContent(), "現在時刻");
+    assert.equal(await page.locator("#time-slider").inputValue(), "720");
+  });
+
+  for (const [action, steps, visible] of [
+    ["マイタイテ表へ切替", [], true],
+    ["リストへ離脱", ["my-style-list-btn"], false],
+    ["リストを経て再表示", ["my-style-list-btn", "my-style-grid-btn"], true],
+    ["★なしの日へ離脱", ["day-day2-btn"], false],
+    ["★なしの日を経て再表示", ["day-day2-btn", "day-day1-btn"], true],
+  ]) {
+    await t.test(action, async t => {
+      const { page, click, check } = await open(t);
+      await page.locator("#stage-columns .cursor-pointer").first().click();
+      await click("schedule-mode-my", "my-style-grid-btn", "schedule-mode-all");
+      await click("realtime-btn", "schedule-mode-my", ...steps);
+      assert.equal(await page.locator("#my-grid-scroll-container").isVisible(), visible);
+      await check(steps.length ? [] : [["my", 100, true]]);
+      await click("tab-list", "tab-schedule");
+      await page.clock.runFor(150);
+      const calls = await page.evaluate(() => window.clockStatus().calls);
+      assert.deepEqual(calls.filter(([, at]) => at >= 2100), visible ? [["my", 2200, true]] : []);
+    });
+  }
+});
+
 test("収録GGFの9件重複は各出演者を判別して選べ、スクロール後も見出しと時間軸が固定される", async t => {
   const base = await startServer(t, new Map());
   const browser = await chromium.launch();
