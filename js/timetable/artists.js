@@ -2,7 +2,6 @@ import { $, escapeHtml, formatTime, getStageIcon, showModal, hideModal, isModalO
 import { state, cancelPendingSettingChange } from "./model.js";
 import { toggleActSelect } from "./selection.js";
 
-let artistSearchQuery = "";
 let closeTimer;
 
 export function showArtistDetailModal(groupId) {
@@ -125,7 +124,8 @@ function getArtistDirectoryGroup(artist) {
 export function renderArtistDirectory() {
   const container = $("artist-directory");
   container.innerHTML = "";
-  const query = artistSearchQuery.trim().toLowerCase();
+  const query = $("artist-search").value.trim().toLowerCase();
+  $("search-clear-btn").classList.toggle("hidden", !query);
 
   const actsByArtist = new Map();
   for (const act of state.currentSchedules) {
@@ -244,15 +244,7 @@ export function renderArtistDirectory() {
   });
 }
 
-export function onArtistSearch(val) {
-  artistSearchQuery = val;
-  $("search-clear-btn")
-    .classList.toggle("hidden", !val.trim());
-  renderArtistDirectory();
-}
 export function clearArtistSearch() {
   $("artist-search").value = "";
-  artistSearchQuery = "";
-  $("search-clear-btn").classList.add("hidden");
   renderArtistDirectory();
 }

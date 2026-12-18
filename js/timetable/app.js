@@ -21,7 +21,6 @@ import {
 import {
   closeArtistDetailModal,
   renderArtistDirectory,
-  onArtistSearch,
   clearArtistSearch,
 } from "./artists.js";
 import {
@@ -86,7 +85,7 @@ function bindControls() {
     body.addEventListener("input", cancelPendingSettingChange);
   }
   $("time-slider").addEventListener("input", event => onSliderInput(event.target.value));
-  $("artist-search").addEventListener("input", event => onArtistSearch(event.target.value));
+  $("artist-search").addEventListener("input", renderArtistDirectory);
   $("manual-entry-form").addEventListener("submit", saveManualEntry);
   $("act-adjustment-modal").querySelector("form").addEventListener("submit", saveActAdjustment);
   document.addEventListener("schedulechange", renderCurrentView);
