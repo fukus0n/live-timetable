@@ -81,7 +81,7 @@ function renderModalScheduleList(groupId) {
       <div class="h-6 w-px bg-slate-200"></div>
       <div class="min-w-0 flex-1">
         <div class="text-[8px] font-bold text-slate-400">${dayStr}</div>
-        <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white uppercase">${icon} ${stage.name.replace(" STAGE", "")}</span>
+        <span class="text-[8px] font-black px-1.5 py-0.5 rounded ${stage.accent} text-white uppercase">${icon} ${escapeHtml(stage.name.replace(" STAGE", ""))}</span>
       </div>
     </div>
     <div class="h-8 min-w-[32px] rounded-full border flex items-center justify-center transition-all shrink-0 pointer-events-none ${btnClass}">
@@ -213,7 +213,7 @@ export function renderArtistDirectory() {
               : "";
 
           // バッジタップでその出番だけトグル
-          return `<span data-act-id="${act.id}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] leading-none ${stage.bg} ${stage.text} border ${borderClass} ${act.isCancelled ? "opacity-60" : ""} mr-1 mt-1 shrink-0 cursor-pointer hover:brightness-95 transition-all">${indicator}<span>${icon}${stage.name.replace(" STAGE", "")}</span><span class="font-outfit">${formatTime(act.sh, act.sm)}〜${formatTime(act.eh, act.em)}</span>${scheduleStatus}</span>`;
+          return `<span data-act-id="${act.id}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] leading-none ${stage.bg} ${stage.text} border ${borderClass} ${act.isCancelled ? "opacity-60" : ""} mr-1 mt-1 shrink-0 cursor-pointer hover:brightness-95 transition-all">${indicator}<span>${icon}${escapeHtml(stage.name.replace(" STAGE", ""))}</span><span class="font-outfit">${formatTime(act.sh, act.sm)}〜${formatTime(act.eh, act.em)}</span>${scheduleStatus}</span>`;
         })
         .join("");
 
@@ -234,7 +234,7 @@ export function renderArtistDirectory() {
       const noteHTML = m.note
         ? `<div class="mt-0.5 text-[9px] leading-tight text-slate-500">備考: ${escapeHtml(m.note)}</div>`
         : "";
-      row.innerHTML = `<div class="min-w-0 flex-1"><div class="text-[8px] text-slate-400 font-bold leading-none">${yomi}</div><div class="text-xs font-black text-slate-800 mt-0.5 truncate flex items-center gap-1.5">${stars !== "" ? `<div class="flex shrink-0">${stars}</div>` : ""}<span class="truncate">${name}</span></div>${noteHTML}<div class="flex flex-wrap items-center mt-0.5 max-w-full">${summaryHTML}</div></div><div class="flex items-center gap-1.5 text-right shrink-0"><span class="text-[9px] font-bold px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded-full">出番 ${acts.length} 回</span><i class="fa-solid fa-chevron-right text-[9px] text-slate-300"></i></div>`;
+      row.innerHTML = `<div class="min-w-0 flex-1"><div class="text-[8px] text-slate-400 font-bold leading-none">${escapeHtml(yomi)}</div><div class="text-xs font-black text-slate-800 mt-0.5 truncate flex items-center gap-1.5">${stars !== "" ? `<div class="flex shrink-0">${stars}</div>` : ""}<span class="truncate">${escapeHtml(name)}</span></div>${noteHTML}<div class="flex flex-wrap items-center mt-0.5 max-w-full">${summaryHTML}</div></div><div class="flex items-center gap-1.5 text-right shrink-0"><span class="text-[9px] font-bold px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded-full">出番 ${acts.length} 回</span><i class="fa-solid fa-chevron-right text-[9px] text-slate-300"></i></div>`;
       wrapper.appendChild(row);
     });
     if (wrapper.hasChildNodes()) {
