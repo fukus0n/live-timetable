@@ -1,5 +1,6 @@
 /* 全体構造とスクロールの制御 */
 #stage-adjustment-modal > div, #act-adjustment-modal > form { max-height: 90vh; overflow-y: auto; }
+#manual-entry-form { max-height: 100%; overflow-y: auto; }
 #custom-alert { z-index: 130; }
 #schedule-adjust-toggle[aria-pressed="true"] { background: #fde68a; color: #78350f; }
 .slot-status { font-size: 8px; font-weight: bold; line-height: 1.25; white-space: nowrap; }
