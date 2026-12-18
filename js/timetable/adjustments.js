@@ -116,12 +116,27 @@ export function openStageAdjustment(stageId) {
   const stage = state.stages[stageId];
   $("stage-adjustment-title").textContent = `${state.eventDays.find((day) => day.key === dayKey)?.date.day || ""}日 · ${stage?.name || ""}`;
   const acts = stageSlots();
+  const endsByLabel = new Map();
+  const options = acts.map(act => {
+    const start = minutesToTime(act.originalStartMinute);
+    const end = minutesToTime(act.originalEndMinute);
+    const name = state.artists.get(act.groupId).name;
+    // 選択欄の表示と同じ空白の扱いで重複を判定する。
+    const visibleName = name.replace(/[ \t\r\n\f]+/g, " ").replace(/^ | $/g, "");
+    const baseLabel = `${start} ${visibleName}`;
+    const ends = endsByLabel.get(baseLabel) || new Map();
+    ends.set(end, (ends.get(end) || 0) + 1);
+    endsByLabel.set(baseLabel, ends);
+    return { act, start, end, name, visibleName, ends };
+  }).map(({ act, start, end, name, visibleName, ends }) => {
+    const sameEndCount = ends.get(end);
+    if (ends.size === 1 && sameEndCount === 1) return [`${start} ${name}`, act.id];
+    const key = sameEndCount > 1 ? `（${act.groupId}）` : "";
+    return [`${start}〜${end}${key} ${visibleName}`, act.id];
+  });
   for (const select of [$("shift-from"), $("shift-to")]) {
     select.replaceChildren();
-    for (const act of acts) {
-      const name = state.artists.get(act.groupId).name;
-      select.add(new Option(`${minutesToTime(act.originalStartMinute)} ${name}`, act.id));
-    }
+    for (const [label, id] of options) select.add(new Option(label, id));
   }
   $("shift-to").selectedIndex = acts.length - 1;
   updateStageAdjustmentSummary();
