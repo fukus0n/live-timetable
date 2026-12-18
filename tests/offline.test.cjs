@@ -2570,6 +2570,61 @@ async function checkClockScroll(t, page, { lineTop, move, my = false, edge, hori
   assert.ok(Math.abs(top - expected) <= 1, `移動後 ${top}px、期待値 ${expected}px`);
 }
 
+test("エリア名は文字参照を平文で区別し、選択した列と丸印が一致する", async t => {
+  const data = rangeEvent("literal-area-names", null);
+  data.stages[0].name = "A &amp; B STAGE";
+  data.stages.push(
+    { key: "plain-amp", name: "A & B STAGE", category: "live" },
+    { key: "benefits", name: "特典会 C &amp; D", category: "tokuten" },
+    { key: "fair", name: "縁日 E & F", category: "ennichi" },
+  );
+  const { page } = await rangePage(t, new Map());
+  await importEvent(page, data);
+  await page.locator("#imported-events a").click();
+  await checkTimetable(page, data);
+
+  const toggle = page.locator("#filter-toggle");
+  const panel = page.locator("#filter-content");
+  const live = panel.locator("#live-stage-filters button");
+  const columns = page.locator("#stage-columns .stage-header-sticky");
+  const areas = [
+    { buttons: live, index: 0, label: "A &amp; B", color: "bg-orange-500", heading: "🎤 A &amp; B" },
+    { buttons: live, index: 1, label: "A & B", color: "bg-emerald-500", heading: "🎤 A & B" },
+    { buttons: panel.locator("#tokuten-stage-filters button"), index: 0, label: "C &amp; D", color: "bg-rose-500", heading: "🤝 特典会 C &amp; D" },
+    { buttons: panel.locator("#ennichi-stage-filters button"), index: 0, label: "E & F", color: "bg-amber-500", heading: "🏮 縁日 E & F" },
+  ];
+  const checkAreas = async (...selected) => {
+    for (const [id, { buttons, index, label, color }] of areas.entries()) {
+      const button = buttons.nth(index);
+      const visible = selected.includes(id);
+      assert.equal(await button.textContent(), label);
+      assert.equal(await button.evaluate((el, accent) => el.classList.contains(accent), color), visible);
+      assert.equal(await button.locator("span").getAttribute("class"),
+        `w-1 h-1 rounded-full ${visible ? "bg-white" : color}`);
+    }
+    assert.deepEqual(await columns.allTextContents(), [...selected.map(id => areas[id].heading), "✍ 手入力+追加"]);
+  };
+
+  await toggle.click();
+  await checkAreas(0, 1);
+  await live.first().click();
+  await checkAreas(1);
+  await live.first().click();
+  await live.last().click();
+  await checkAreas(0);
+  await live.last().click();
+  const category = (name, enabled) => panel.locator(`[data-category="${name}"][data-enable="${enabled}"]`);
+  await category("tokuten", true).click();
+  await category("ennichi", true).click();
+  await category("live", false).click();
+  await checkAreas(2, 3);
+  await toggle.click();
+  await toggle.click();
+  await checkAreas(2, 3);
+  await category("live", true).click();
+  await checkAreas(0, 1, 2, 3);
+});
+
 test("マイタイテのリストと両表は名称中の文字参照を原文どおり表示する", async t => {
   const data = rangeEvent("literal-names", null);
   const note = "LOVE&notte";
