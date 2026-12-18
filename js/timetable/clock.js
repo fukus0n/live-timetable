@@ -2,6 +2,7 @@ import { pxPerMinute, headerHeight, $, showToast } from "./ui.js";
 import { state } from "./model.js";
 
 let realtimeTimer = null;
+let scrollTimer = null;
 
 export function updateSimulationTime(mins) {
   state.simulationMinutes = Number(mins);
@@ -38,11 +39,7 @@ export function toggleRealtimeMode() {
     syncWithRealTime();
     realtimeTimer = setInterval(syncWithRealTime, 1000);
     showToast("現在時刻に自動同期しました");
-    setTimeout(() => {
-      scrollToCurrentTime();
-      if (state.activeTab === "schedule" && state.scheduleMode === "my" && state.myScheduleStyle === "grid")
-        scrollToMyGridCurrentTime();
-    }, 200);
+    scheduleRealtimeScroll(200);
   } else {
     disableRealtimeMode();
     showToast("手動コントロールに戻りました");
@@ -51,6 +48,7 @@ export function toggleRealtimeMode() {
 
 function disableRealtimeMode() {
   state.isRealtimeMode = false;
+  cancelRealtimeScroll();
   if (realtimeTimer) {
     clearInterval(realtimeTimer);
     realtimeTimer = null;
@@ -89,10 +87,28 @@ function scrollToTimeLine(container, line) {
   });
 }
 
-export function scrollToCurrentTime() {
-  scrollToTimeLine($("timeline-scroll-container"), $("current-time-line"));
+function realtimeScrollTarget() {
+  if (!state.isRealtimeMode || state.activeTab !== "schedule") return null;
+  const container = state.scheduleMode === "all"
+    ? $("timeline-scroll-container")
+    : $("my-grid-scroll-container");
+  return container?.clientHeight > 0 ? container : null;
 }
 
-export function scrollToMyGridCurrentTime() {
-  scrollToTimeLine($("my-grid-scroll-container"), $("my-current-time-line"));
+export function cancelRealtimeScroll() {
+  clearTimeout(scrollTimer);
+  scrollTimer = null;
+}
+
+export function scheduleRealtimeScroll(delay) {
+  cancelRealtimeScroll();
+  const target = realtimeScrollTarget();
+  if (!target) return;
+
+  scrollTimer = setTimeout(() => {
+    scrollTimer = null;
+    if (target !== realtimeScrollTarget()) return;
+    const line = state.scheduleMode === "all" ? $("current-time-line") : $("my-current-time-line");
+    scrollToTimeLine(target, line);
+  }, delay);
 }
