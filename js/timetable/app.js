@@ -330,7 +330,8 @@ function renderStageFilters() {
       renderGrid();
     };
     btn.className = `px-2 py-0.5 rounded-full text-[9px] font-black transition-all flex items-center gap-1 shrink-0 ${isVisible ? s.accent + " text-white shadow-sm" : "bg-white text-slate-500 hover:bg-slate-100 border border-slate-200"}`;
-    btn.innerHTML = `<span class="w-1 h-1 rounded-full ${isVisible ? "bg-white" : s.accent}"></span>${s.name.replace(" STAGE", "").replace("特典会 ", "").replace("縁日 ", "")}`;
+    btn.innerHTML = `<span class="w-1 h-1 rounded-full ${isVisible ? "bg-white" : s.accent}"></span>`;
+    btn.append(s.name.replace(" STAGE", "").replace("特典会 ", "").replace("縁日 ", ""));
     if (containers[s.category]) containers[s.category].appendChild(btn);
   });
   $("filter-summary-count").innerText =
