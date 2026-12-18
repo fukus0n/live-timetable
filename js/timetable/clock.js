@@ -63,7 +63,7 @@ function disableRealtimeMode() {
     "font-outfit font-black bg-purple-50 text-purple-600 px-1.5 py-0.5 rounded shrink-0 min-w-[34px] text-center text-[10px]";
 }
 
-function syncWithRealTime() {
+export function syncWithRealTime() {
   const now = new Date();
   const slider = $("time-slider");
   const minute = now.getHours() * 60 + now.getMinutes();
