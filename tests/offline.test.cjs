@@ -2110,6 +2110,89 @@ test("マイタイテのリストと両表は名称中の文字参照を原文�
   await checkJson();
 });
 
+test("出演者一覧と詳細は名称中の文字参照を原文どおり表示する", async t => {
+  const data = rangeEvent("literal-artist-names", null);
+  const stageName = "MUSIC&copycat";
+  const yomi = "！ｶﾅ&copycat";
+  const note = "NOTE&amp;";
+  data.stages[0].name = stageName + " STAGE";
+  data.artists = [
+    { key: "entity-prefix", name: "LOVE&notte", yomi, note },
+    { key: "real-symbol", name: "LOVE¬te" },
+    { key: "plain-amp", name: "A&B" },
+    { key: "literal-entity", name: "&amp;" },
+  ];
+  data.schedule.day1["main-stage"] = data.artists.map(({ key }, index) => ({
+    artistKey: key, start: `${10 + index}:00`, end: `${10 + index}:15`,
+  }));
+  assert.deepEqual(EventValidation.validate(data), []);
+
+  const { page } = await rangePage(t, new Map());
+  await importEvent(page, data);
+  await page.locator("#imported-events article").filter({ hasText: data.event.name }).getByText("タイテを開く").click();
+  await checkTimetable(page, data);
+
+  const directory = page.locator("#artist-directory");
+  const search = page.locator("#artist-search");
+  const names = directory.locator("span.truncate");
+  const badges = directory.locator("[data-act-id]");
+  const id = "day1:main-stage:entity-prefix:10:00";
+  const badge = directory.locator(`[data-act-id="${id}"]`);
+  const firstSection = directory.locator(":scope > div").first();
+  const detail = page.locator("#modal-schedule-list > div");
+  const readStorage = key => page.evaluate(key => localStorage.getItem(key), key);
+  const checkSelections = async level => {
+    await page.waitForFunction(([id, level]) =>
+      JSON.parse(localStorage.getItem("gg_fes_acts_literal-artist-names"))?.[id] === level, [id, level]);
+    assert.deepEqual(JSON.parse(await readStorage("gg_fes_acts_literal-artist-names")), { [id]: level });
+  };
+  const checkFirstArtist = async () => {
+    assert.equal(await firstSection.locator(":scope > div:first-child > span:first-child").textContent(), "か行");
+    assert.equal(await firstSection.locator(".leading-none").first().textContent(), yomi);
+    assert.equal(await firstSection.locator(".leading-tight").textContent(), `備考: ${note}`);
+    assert.equal(await badge.locator(":scope > span").filter({ hasText: stageName }).textContent(), `🎤${stageName}`);
+  };
+
+  await page.locator("#tab-list").click();
+  assert.deepEqual((await names.allTextContents()).sort(), data.artists.map(({ name }) => name).sort());
+  await checkFirstArtist();
+  assert.deepEqual(await badges.locator(":scope > span").filter({ hasText: stageName }).allTextContents(),
+    Array(4).fill(`🎤${stageName}`));
+
+  await search.fill("love¬te");
+  assert.deepEqual(await names.allTextContents(), ["LOVE¬te"]);
+  assert.deepEqual(await badges.evaluateAll(items => items.map(item => item.dataset.actId)),
+    ["day1:main-stage:real-symbol:11:00"]);
+  await search.fill("  LoVe&Notte  ");
+  assert.deepEqual(await names.allTextContents(), ["LOVE&notte"]);
+  assert.deepEqual(await badges.evaluateAll(items => items.map(item => item.dataset.actId)), [id]);
+  await checkFirstArtist();
+
+  await badge.click();
+  await checkSelections(1);
+  await badge.locator(".fa-star").waitFor();
+  await checkFirstArtist();
+  await names.click();
+  const checkDetail = async level => {
+    assert.equal(await page.locator("#modal-artist-name").textContent(), `LOVE&notte（${note}）`);
+    assert.equal(await detail.locator(".uppercase").textContent(), `🎤 ${stageName}`);
+    assert.equal(await detail.locator(".fa-star").count(), level);
+  };
+  await checkDetail(1);
+  await detail.click();
+  await checkSelections(2);
+  await detail.locator(".fa-star").nth(1).waitFor();
+  await checkDetail(2);
+
+  await page.reload();
+  await checkTimetable(page, data);
+  await page.locator("#tab-list").click();
+  await checkFirstArtist();
+  assert.equal(await badge.locator(".fa-star").count(), 2);
+  await checkSelections(2);
+  assert.equal(await readStorage("morimori.custom-event.literal-artist-names"), JSON.stringify(data));
+});
+
 test("同期スクロールは両表のNOW線の確定位置を使う", async t => {
   const allDay = rangeEvent("clock-all-day", { start: "00:00", end: "23:59" });
   for (const key of ["second", "third", "fourth"]) {
