@@ -1532,6 +1532,256 @@ async function checkGridWidths(page, my = false) {
   return { columns, grid, viewport };
 }
 
+test("マイタイテ表の短い出演枠は中央タップと長押しが自枠だけに届く", async t => {
+  const data = rangeEvent("my-short-acts", { start: "10:00", end: "23:59" });
+  const acts = [
+    ["shorten", "短縮枠", "10:00", "10:20"],
+    ["neighbor", "隣の枠", "10:01", "10:21"],
+    ["one", "連続1分枠", "10:30", "10:31"],
+    ["two", "連続2分枠", "10:31", "10:33"],
+    ["five", "連続5分枠", "10:33", "10:38"],
+    ["solo", "単独1分枠", "10:50", "10:51"],
+    ["normal", "通常枠", "11:10", "11:30"],
+    ["next", "次の通常枠", "11:30", "11:50"],
+    ["late", "日末1分枠", "23:58", "23:59"],
+  ];
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.artists = acts.map(([key, name]) => ({ key, name }));
+  data.schedule.day1["main-stage"] = acts.map(([artistKey, , start, end]) => ({ artistKey, start, end }));
+  data.schedule.day2 = { "main-stage": [data.schedule.day1["main-stage"][0]] };
+  assert.deepEqual(EventValidation.validate(data), []);
+  const base = await startServer(t, rangeCatalog(data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    serviceWorkers: "block", hasTouch: true, isMobile: true, viewport: { width: 320, height: 660 },
+  });
+  page.setDefaultTimeout(10000);
+  const press = selector => page.locator(selector).tap();
+  const fullCard = index => page.locator(`#stage-columns [title^="${acts[index][1]}"]`);
+  const card = index => page.locator(`#my-stage-columns [title^="${acts[index][1]}"]`);
+  const keys = acts.map(([key, , start]) => `day1:main-stage:${key}:${start}`);
+  const list = page.locator("#my-schedule-list");
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("gg_fes_acts_my-short-acts") ?? "{}"));
+
+  for (const level of [2, 1]) {
+    await page.goto(base + "?event=my-short-acts");
+    await fullCard(0).waitFor();
+    const selected = Object.fromEntries(keys.map((key, i) => [key, i === 1 ? 2 : 1]));
+    selected[keys[0]] = level;
+    await page.evaluate(selections => {
+      localStorage.setItem("gg_fes_acts_my-short-acts", JSON.stringify(selections));
+      localStorage.removeItem("morimori_adjustments_my-short-acts");
+    }, selected);
+    await page.reload();
+    await fullCard(0).waitFor();
+    await press("#schedule-adjust-toggle");
+    await page.touchscreen.tap(...await cardCenter(fullCard(0)));
+    const adjustment = page.locator("#act-adjustment-modal");
+    await adjustment.waitFor();
+    await adjustment.locator("#act-adjustment-end").fill("10:01");
+    await adjustment.locator("[type=submit]").tap();
+    await press("#schedule-adjust-toggle");
+    await press("#schedule-mode-my");
+    assert.equal(await list.getByText("重複", { exact: true }).count(), 0);
+    await press("#my-style-grid-btn");
+
+    const centers = [];
+    for (const index of [0, 1]) {
+      const point = await cardCenter(card(index));
+      centers.push(await card(index).evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), point));
+    }
+    const [left, right] = level === 2 ? [0, 1] : [1, 0];
+    const leftRect = await card(left).boundingBox();
+    const rightRect = await card(right).boundingBox();
+    // 座標から操作し、描画順にかかわらず元の枠IDだけが変わることを検査する。
+    await page.touchscreen.tap(...await cardCenter(card(0)));
+    if (level === 2) delete selected[keys[0]];
+    else selected[keys[0]] = 2;
+    assert.deepEqual(await stored(), selected, `短縮枠が${level}段階のときの保存値`);
+    assert.deepEqual(centers, [true, true]);
+    assert.ok(leftRect.x + leftRect.width <= rightRect.x, "短縮枠と隣の枠が別列に収まる");
+    await page.reload();
+    await fullCard(1).waitFor();
+    await press("#schedule-mode-my");
+    assert.deepEqual(await list.locator("[data-act-id]").evaluateAll(buttons =>
+      Object.fromEntries(buttons.map(button => [button.dataset.actId, button.querySelectorAll(".fa-star").length]))),
+      selected);
+    await press("#my-style-grid-btn");
+    for (const [index, key] of keys.entries()) {
+      assert.equal(await card(index).count(), Number(key in selected), acts[index][1]);
+      assert.equal(await card(index).locator(".fa-star").count(), selected[key] ?? 0, acts[index][1]);
+    }
+    assert.deepEqual(await stored(), selected);
+  }
+
+  const actualStarts = [0, 1, 30, 31, 33, 50, 70, 90, 838];
+  const scroll = page.locator("#my-grid-scroll-container");
+  for (const [index, minutes] of actualStarts.entries()) {
+    const offset = await card(index).evaluate(el =>
+      el.getBoundingClientRect().top -
+      document.querySelector("#my-time-axis > div:nth-child(2)").getBoundingClientRect().top);
+    assert.ok(Math.abs(offset - (minutes * 2.4 + 2)) < 0.05, acts[index][1]);
+  }
+  for (const [first, second] of [[0, 1], [2, 3], [2, 4], [3, 4]]) {
+    await checkActSeparation(card(first), card(second));
+  }
+  assert.equal((await card(6).boundingBox()).x, (await card(7).boundingBox()).x, "通常枠の隣接は同列");
+  assert.equal((await card(5).boundingBox()).x, (await card(6).boundingBox()).x, "単独枠も同じ列を使える");
+  assert.equal((await checkGridWidths(page, true)).columns.length, 3);
+  const expected = await stored();
+  for (const index of [2, 3, 4, 5]) {
+    await page.touchscreen.tap(...await cardCenter(card(index)));
+    expected[keys[index]] = 2;
+    assert.deepEqual(await stored(), expected, acts[index][1]);
+  }
+  await cardCenter(card(8));
+  await scroll.evaluate(el => el.scrollTo({ top: el.scrollHeight, behavior: "instant" }));
+  const late = await card(8).evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const scroll = document.querySelector("#my-grid-scroll-container");
+    const visibleBottom = scroll.getBoundingClientRect().top + scroll.clientHeight;
+    return { bottom: rect.bottom, visibleBottom, scrollTop: scroll.scrollTop };
+  });
+  assert.ok(late.scrollTop > 0 && late.bottom <= late.visibleBottom, JSON.stringify(late));
+  await page.touchscreen.tap(...await cardCenter(card(8)));
+  expected[keys[8]] = 2;
+  assert.deepEqual(await stored(), expected);
+
+  const session = await page.context().newCDPSession(page);
+  for (const index of [0, 1]) {
+    const [x, y] = await cardCenter(card(index));
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await page.locator("#artist-detail-modal").waitFor();
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.equal(await page.locator("#modal-artist-name").textContent(), acts[index][1]);
+    assert.deepEqual(await stored(), expected);
+    await press("#artist-detail-modal button[aria-label=閉じる]");
+    await page.locator("#artist-detail-modal").waitFor({ state: "hidden" });
+  }
+  await press("#day-day2-btn");
+  await page.locator("#my-empty-state").waitFor();
+  assert.equal(await scroll.isVisible(), false);
+  await press("#my-style-list-btn");
+  await page.locator("#my-empty-state").waitFor();
+  assert.equal(await list.locator("[data-act-id]").count(), 0);
+  assert.deepEqual(await stored(), expected);
+});
+
+test("マイタイテ表の短枠は狭い列で名前・時刻・状態・★を枠内に表示する", async t => {
+  const data = rangeEvent("my-short-labels");
+  const names = ["東京スペシャルゲスト公演第１部", "東京スペシャルゲスト公演第２部", "20分の出演枠"];
+  data.stages[0].name = "TOKYO SPECIAL FESTIVAL GARDEN STAGE";
+  data.artists = names.map((name, i) => ({ key: `artist-${i}`, name }));
+  data.schedule.day1["main-stage"] = ["10:19", "10:19", "10:20"].map((end, i) => ({
+    artistKey: `artist-${i}`, start: "10:00", end,
+  }));
+  assert.deepEqual(EventValidation.validate(data), []);
+  const tif = json("data/tif2016-data.json");
+  const base = await startServer(t, rangeCatalog(tif, data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: "block", hasTouch: true, viewport: { width: 320, height: 660 } });
+  page.setDefaultTimeout(10000);
+  const press = selector => page.locator(selector).tap();
+  const openGrid = async (key, selections, acts = {}) => {
+    await page.goto(base + "?event=" + key);
+    await page.locator("#stage-columns .cursor-pointer").first().waitFor();
+    await page.evaluate(({ key, selections, acts }) => {
+      localStorage.setItem("gg_fes_acts_" + key, JSON.stringify(selections));
+      localStorage.setItem("morimori_adjustments_" + key, JSON.stringify({ acts, stages: {} }));
+    }, { key, selections, acts });
+    await page.reload();
+    await page.locator("#stage-columns .cursor-pointer").first().waitFor();
+    await press("#schedule-mode-my");
+    await press("#my-style-grid-btn");
+    await page.evaluate(() => document.fonts.ready);
+  };
+  const card = name => page.locator(`#my-stage-columns [title^="${name}"]`);
+  const checkShort = async (name, times, stars, status) => {
+    const target = card(name);
+    await cardCenter(target);
+    await checkOverlapCard(target, status ? [...times, status] : times, stars);
+    const { text, clips } = await target.evaluate((el, name) => {
+      const label = el.querySelector(".line-clamp-2");
+      const node = label.firstChild;
+      const start = node.textContent.indexOf(name);
+      const range = new Range();
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const clips = [];
+      for (let parent = label; parent; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflow === "hidden") {
+          const rect = parent.getBoundingClientRect();
+          const left = rect.left + parent.clientLeft;
+          const top = rect.top + parent.clientTop;
+          clips.push({ left, top, right: left + parent.clientWidth, bottom: top + parent.clientHeight });
+        }
+        if (parent === el) break;
+      }
+      return { text: range.getBoundingClientRect().toJSON(), clips };
+    }, name);
+    for (const clip of clips) {
+      assert.ok(text.width > 0 && text.height > 0 &&
+        text.left >= clip.left && text.right <= clip.right &&
+        text.top >= clip.top && text.bottom <= clip.bottom,
+      `${name} の先頭文字がクリップ領域外: ${JSON.stringify(text)} / ${JSON.stringify(clip)}`);
+    }
+  };
+  const tifKeys = [
+    "day1:doll-factory:tif16-053:14:45",
+    "day1:sky-stage:tif16-074:14:50",
+    "day1:smile-garden:tif16-068:14:50",
+  ];
+  const tifNames = ["プティパ -petit pas!-", "クロスコラボ+寺嶋由芙", "桜エビ〜ず"];
+  const tifStars = Object.fromEntries(tifKeys.map(key => [key, 2]));
+  await openGrid(tif.event.key, tifStars);
+  assert.deepEqual((await checkGridWidths(page, true)).columns, [125, 125, 125]);
+  await checkShort(tifNames[0], ["14:45", "15:00"], 2);
+  await checkShort(tifNames[1], ["14:50", "14:55"], 2);
+  await checkShort(tifNames[2], ["14:50", "15:05"], 2);
+  await openGrid(tif.event.key, tifStars, {
+    "day1:doll-factory:tif16-053:14:45:15:0": { startOffset: 1, endOffset: 1 },
+    "day1:smile-garden:tif16-068:14:50:15:5": { cancelled: true },
+  });
+  await checkShort(tifNames[0], ["14:46", "15:01"], 2, "【変更】");
+  await checkShort(tifNames[2], ["14:50", "15:05"], 2, "【中止】");
+  await press("#my-style-list-btn");
+  assert.equal(await page.locator("#my-schedule-list").getByText("重複", { exact: true }).count(), 1);
+
+  const ids = names.map((_, i) => `day1:main-stage:artist-${i}:10:00`);
+  const selected = { [ids[0]]: 2, [ids[1]]: 1, [ids[2]]: 2 };
+  await openGrid(data.event.key, selected, { "day1:main-stage:artist-0:10:0:10:19": { cancelled: true } });
+  await checkShort(names[0], ["10:00", "10:19"], 2, "【中止】");
+  await checkShort(names[1], ["10:00", "10:19"], 1);
+  assert.equal(await card(names[2]).getByText("10:00-10:20", { exact: true }).count(), 1);
+  assert.equal(await card(names[2]).locator(".fa-star").count(), 2);
+  const scroll = page.locator("#my-grid-scroll-container");
+  const axis = page.locator("#my-time-axis");
+  await scroll.evaluate(el => el.scrollTo({ left: 0, behavior: "instant" }));
+  const axisLeft = (await axis.boundingBox()).x;
+  const right = await cardCenter(card(names[1]));
+  assert.ok(await scroll.evaluate(el => el.scrollLeft > 0));
+  assert.equal((await axis.boundingBox()).x, axisLeft);
+  const initial = await checkGridWidths(page, true);
+  assert.deepEqual(initial.columns, [125, 125, 125]);
+  await page.touchscreen.tap(...right);
+  selected[ids[1]] = 2;
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("gg_fes_acts_my-short-labels"))),
+    selected);
+  for (const width of [540, 320]) {
+    await page.setViewportSize({ width, height: 660 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const layout = await checkGridWidths(page, true);
+    assert.equal(layout.columns.length, 3);
+    assert.equal(layout.grid, Math.max(initial.grid, layout.viewport));
+    assert.equal((await axis.boundingBox()).x, axisLeft);
+    const offset = await card(names[0]).evaluate(el => el.getBoundingClientRect().top -
+      document.querySelector("#my-time-axis > div:nth-child(2)").getBoundingClientRect().top);
+    assert.equal(offset, 2);
+  }
+});
+
 async function checkClockScroll(t, page, { lineTop, move, my = false, edge, horizontal = false }) {
   const [scrollId, lineId] = my
     ? ["my-grid-scroll-container", "my-current-time-line"]

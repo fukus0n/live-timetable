@@ -127,36 +127,26 @@ function createScheduleCardShell(act, stage, level, isMyGrid, height = scheduleC
   return card;
 }
 
-function packActsAlgorithm(acts) {
+function packActsAlgorithm(cards) {
   const pack = (list) => {
     const columns = [];
-    list.forEach((act) => {
-      let placed = false;
-      for (let col of columns) {
-        if (
-          !col.some(
-            (placedAct) =>
-              act.startMin < placedAct.endMin &&
-              act.endMin > placedAct.startMin,
-          )
-        ) {
-          col.push(act);
-          placed = true;
-          break;
-        }
-      }
-      if (!placed) columns.push([act]);
+    list.forEach((card) => {
+      const column = columns.find(col => !col.some(placed =>
+        card.act.startMin < placed.occupiedEnd && placed.act.startMin < card.occupiedEnd,
+      ));
+      if (column) column.push(card);
+      else columns.push([card]);
     });
     return columns;
   };
-  const sorted = [...acts].sort((a, b) => a.startMin - b.startMin);
+  const sorted = [...cards].sort((a, b) => a.act.startMin - b.act.startMin);
   const colsA = pack(sorted);
 
   const highPriority = sorted.filter(
-    (e) => state.selectedActMap.get(e.id) === 2,
+    ({ act }) => state.selectedActMap.get(act.id) === 2,
   );
   const lowPriority = sorted.filter(
-    (e) => state.selectedActMap.get(e.id) === 1,
+    ({ act }) => state.selectedActMap.get(act.id) === 1,
   );
   const colsB = pack([...highPriority, ...lowPriority]);
 
@@ -366,9 +356,14 @@ function renderMyGrid(myActs) {
   const container = $("my-stage-columns");
   container.innerHTML = "";
   createTimeAxis("my-time-axis", false);
-  const packedData = packActsAlgorithm(myActs);
+  const packedData = packActsAlgorithm(myActs.map(act => {
+    const height = Math.max(scheduleCardHeight(act), minGridActHeight);
+    // 全カードの上端に共通の余白が入るため、同じ起点から実時間と表示高を比較する。
+    const occupiedEnd = Math.max(act.endMin, act.startMin + height / pxPerMinute);
+    return { act, height, occupiedEnd };
+  }));
   const totalMinutes = (state.endHour - state.startHour) * 60;
-  $("my-timeline-grid").style.height = `${totalMinutes * pxPerMinute}px`;
+  let gridHeight = totalMinutes * pxPerMinute;
 
   packedData.forEach((columnActs) => {
     const col = document.createElement("div");
@@ -378,17 +373,17 @@ function renderMyGrid(myActs) {
 
     appendTimelineGridLines(col, totalMinutes, 0);
 
-    columnActs.forEach((act) => {
+    columnActs.forEach(({ act, height }) => {
       const duration = act.endMin - act.startMin;
       const stage = state.stages[act.stageId];
       const level = state.selectedActMap.get(act.id);
       const status = act.isCancelled ? "【中止】" : act.isTimeAdjusted ? "【変更】" : "";
-      const name = status + state.artists.get(act.groupId).name;
+      const name = state.artists.get(act.groupId).name;
 
-      const card = createScheduleCardShell(act, stage, level, true);
+      const card = createScheduleCardShell(act, stage, level, true, height);
+      gridHeight = Math.max(gridHeight, act.startMin * pxPerMinute + height + 2 * actCardInset);
 
       const icon = getStageIcon(stage.category);
-      const badge = `<span class="text-[7px] font-bold px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase shrink-0 scale-75 origin-left">${icon}${stage.name.replace(" STAGE", "")}</span>`;
       const starsHtml =
         level === 2
           ? `<i class="fa-solid fa-star text-amber-500 text-[9px]"></i><i class="fa-solid fa-star text-amber-500 text-[9px] ml-px"></i>`
@@ -399,14 +394,25 @@ function renderMyGrid(myActs) {
           : `<i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0"></i>`;
 
       if (duration >= 20) {
-        card.innerHTML = `<div class="flex items-start justify-between min-w-0"><span class="text-[7.5px] font-outfit font-black ${stage.text} opacity-80">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span><span class="text-[7px] font-black px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase scale-85 origin-right shrink-0">${icon}${stage.name.replace(" STAGE", "")}</span></div><div class="text-[9.5px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${stage.text} font-black"><div class="inline-flex mr-0.5">${starsHtml}</div>${name}</div>`;
+        card.innerHTML = `<div class="flex items-start justify-between min-w-0"><span class="text-[7.5px] font-outfit font-black ${stage.text} opacity-80">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span><span class="text-[7px] font-black px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase scale-85 origin-right shrink-0">${icon}${stage.name.replace(" STAGE", "")}</span></div><div class="text-[9.5px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${stage.text} font-black"><div class="inline-flex mr-0.5">${starsHtml}</div>${status}${name}</div>`;
       } else {
-        card.innerHTML = `<div class="flex items-center justify-between h-full gap-0.5 min-w-0"><div class="text-[8px] tracking-tight leading-tight ${stage.text} font-black flex items-start gap-0.5 min-w-0 flex-1">${badge}<div class="flex shrink-0">${starsSmall}</div><span class="line-clamp-2 break-all">${name}</span></div><div class="flex flex-col text-[7px] leading-none font-outfit font-bold ${stage.text} opacity-80 shrink-0 text-right"><span>${formatTime(act.sh, act.sm)}</span><span>${formatTime(act.eh, act.em)}</span></div></div>`;
+        card.classList.replace("p-1", "short-act-card");
+        card.innerHTML = `
+          <div class="flex items-center gap-0.5 shrink-0 ${stage.text}">
+            <span class="flex shrink-0 text-[7.5px] leading-tight font-outfit font-bold opacity-80"><span>${formatTime(act.sh, act.sm)}</span>-<span>${formatTime(act.eh, act.em)}</span></span>
+            <span class="min-w-0 flex-1 truncate text-[7px] leading-none font-bold px-1 rounded bg-white/70 border border-slate-200/20 uppercase">${icon}${stage.name.replace(" STAGE", "")}</span>
+            <span class="flex shrink-0">${starsSmall}</span>
+          </div>
+          <div class="short-act-name flex items-start text-[8px] tracking-tight font-black ${stage.text}">
+            ${status ? `<span class="shrink-0">${status}</span>` : ""}
+            <span class="line-clamp-2 break-all">${name}</span>
+          </div>`;
       }
       col.appendChild(card);
     });
     container.appendChild(col);
   });
+  $("my-timeline-grid").style.height = `${gridHeight}px`;
 
   const nowLine = $("my-current-time-line");
   if (nowLine) {
