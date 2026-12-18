@@ -130,3 +130,6 @@ Node.js 24.22.3、Playwright Chromium 159.0.8154.6。`PLAYWRIGHT_BROWSERS_PATH` 
 | [T-004](tickets/T-004.md) | `24a25b1` | `49c494f` |
 | [T-005](tickets/T-005.md) | `9b15549` | `bb4313c` |
 | [T-006](tickets/T-006.md) | `c0aeea6` | `7514768` |
+| [T-007](tickets/T-007.md) | `b31d66e` | `7894aa2` |
+| [T-008](tickets/T-008.md) | `d6735ef` | `02c9935` |
+| [T-009](tickets/T-009.md) | `92e7c38` | `bcab142` |
