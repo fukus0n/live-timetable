@@ -1782,6 +1782,169 @@ test("マイタイテ表の短枠は狭い列で名前・時刻・状態・★�
   }
 });
 
+test("マイタイテ表は20分前後の出演名を2行目の末尾まで表示する", async t => {
+  const ggf = json("data/festival-data.json");
+  const data = rangeEvent("my-two-line-names");
+  data.stages[0].name = "TOKYO SPECIAL FESTIVAL GARDEN STAGE";
+  const slots = [
+    ["twenty", "東京スペシャルゲスト公演第１部", "10:00", "10:20", 20, 2, "【中止】"],
+    ["twenty-one", "東京スペシャルゲスト公演第２部", "10:01", "10:22", 21, 1, "【変更】"],
+    ["twenty-two", "東京スペシャルゲスト公演第３部", "10:00", "10:22", 22, 2],
+    ["nineteen", "東京スペシャルゲスト公演第４部前編", "10:30", "10:49", 19, 2],
+    ["twenty-three", "東京スペシャルゲスト公演第５部", "10:30", "10:53", 23, 2],
+    ["long", "東京スペシャルゲスト公演に出演するグループの長い名前をここまで読める", "10:30", "10:50", 20, 2],
+  ];
+  data.artists = slots.map(([key, name]) => ({ key, name }));
+  data.schedule.day1["main-stage"] = slots.map(([artistKey, , start, end]) => ({ artistKey, start, end }));
+  assert.deepEqual(EventValidation.validate(data), []);
+  const base = await startServer(t, rangeCatalog(ggf, data));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: "block", hasTouch: true, viewport: { width: 320, height: 660 } });
+  page.setDefaultTimeout(10000);
+  const press = selector => page.locator(selector).tap();
+  const card = name => page.locator(`#my-stage-columns [title^="${name}"]`);
+  const readSelections = () => page.evaluate(key =>
+    JSON.parse(localStorage.getItem("gg_fes_acts_" + key)), data.event.key);
+  const listSelections = () => page.locator("#my-schedule-list [data-act-id]").evaluateAll(buttons =>
+    Object.fromEntries(buttons.map(button => [button.dataset.actId, button.querySelectorAll(".fa-star").length])));
+  const seed = async (key, selections, adjustments = {}) => {
+    await page.goto(base + "?event=" + key);
+    await page.locator("#stage-columns .cursor-pointer").first().waitFor();
+    await page.evaluate(({ key, selections, adjustments }) => {
+      localStorage.setItem("gg_fes_acts_" + key, JSON.stringify(selections));
+      localStorage.setItem("morimori_adjustments_" + key, JSON.stringify({ acts: adjustments, stages: {} }));
+    }, { key, selections, adjustments });
+    await page.reload();
+    await page.locator("#stage-columns .cursor-pointer").first().waitFor();
+  };
+  const openGrid = async () => {
+    await press("#schedule-mode-my");
+    await press("#my-style-grid-btn");
+    await page.evaluate(() => document.fonts.ready);
+    assert.deepEqual((await checkGridWidths(page, true)).columns, [125, 125, 125]);
+  };
+  const measure = (name, times, status) => card(name).evaluate((el, { name, times, status }) => {
+    const label = el.querySelector(".line-clamp-2");
+    const rect = node => node.getBoundingClientRect().toJSON();
+    const clip = node => {
+      const { left, top } = rect(node);
+      return {
+        left: left + node.clientLeft, right: left + node.clientLeft + node.clientWidth,
+        top: top + node.clientTop, bottom: top + node.clientTop + node.clientHeight,
+      };
+    };
+    const textRange = (parent, text) => {
+      const walker = document.createTreeWalker(parent, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const offset = node.textContent.indexOf(text);
+        if (offset < 0) continue;
+        const range = new Range();
+        range.setStart(node, offset);
+        range.setEnd(node, offset + text.length);
+        return range;
+      }
+      throw new Error(`文字が存在しない: ${text}`);
+    };
+    const nameRange = textRange(label, name);
+    const nameRows = [...nameRange.getClientRects()].map(row => row.toJSON());
+    nameRange.setStart(nameRange.endContainer, nameRange.endOffset - 1);
+    const header = el.firstElementChild;
+    return {
+      bounds: rect(el),
+      offset: rect(el).top - rect(document.querySelector("#my-time-axis > div:nth-child(2)")).top,
+      cardClip: clip(el),
+      nameClip: clip(label),
+      nameOverflow: getComputedStyle(label).overflow,
+      lineClamp: getComputedStyle(label).webkitLineClamp,
+      nameRows,
+      tail: rect(nameRange),
+      timeRects: times.flatMap(time => [...textRange(header, time).getClientRects()].map(box => box.toJSON())),
+      stage: rect(header.children[1]),
+      statusRects: status ? [...textRange(el, status).getClientRects()].map(box => box.toJSON()) : [],
+      stars: [...el.querySelectorAll(".fa-star")].map(rect),
+    };
+  }, { name, times, status });
+  const inside = (box, clip) => box.width > 0 && box.height > 0 &&
+    box.left >= clip.left && box.right <= clip.right && box.top >= clip.top && box.bottom <= clip.bottom;
+  // 文字矩形は行高や字間からサブピクセル分だけはみ出すことがある。
+  const separate = (a, b) =>
+    a.right <= b.left + 0.5 || b.right <= a.left + 0.5 ||
+    a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+  const checkLabels = (name, layout, stars, clipped = false) => {
+    assert.equal(layout.nameOverflow, "hidden");
+    assert.equal(layout.lineClamp, "2");
+    if (clipped) {
+      assert.ok(layout.nameRows.length > 2, name);
+      assert.ok(!inside(layout.tail, layout.nameClip), name);
+    } else {
+      assert.equal(layout.nameRows.length, 2, name);
+      assert.ok(inside(layout.tail, layout.nameClip) && inside(layout.tail, layout.cardClip),
+        `${name} の末尾が枠外: ${JSON.stringify(layout.tail)} / ${JSON.stringify(layout.nameClip)}`);
+    }
+    const { timeRects, stars: starRects, statusRects, stage, nameRows } = layout;
+    assert.equal(starRects.length, stars, name);
+    for (const box of [...timeRects, ...starRects, ...statusRects, stage]) {
+      assert.ok(inside(box, layout.cardClip), `${name} の時刻・ステージ・状態・★が枠外`);
+    }
+    const groups = [timeRects, [stage], statusRects, starRects, nameRows.slice(0, 2)];
+    for (const [i, group] of groups.entries()) {
+      for (const box of group) {
+        const overlap = groups.slice(i + 1).flat().find(other => !separate(box, other));
+        assert.equal(overlap, undefined,
+          `${name} の時刻・ステージ・状態・★・名前が重なる: ${JSON.stringify({ box, overlap })}`);
+      }
+    }
+  };
+
+  await seed(ggf.event.key, {
+    "day2:forest:nankini:12:50": 2,
+    "day2:leaf:hananami:12:50": 2,
+    "day2:adventure:utage:12:50": 2,
+  });
+  await press("#day-day2-btn");
+  await openGrid();
+  const recordedName = "はななみ（ex.ベンジャス！）";
+  checkLabels(recordedName, await measure(recordedName, ["12:50-13:10"]), 2);
+
+  const ids = slots.map(([key, , start]) => `day1:main-stage:${key}:${start}`);
+  const selected = Object.fromEntries(slots.map((slot, i) => [ids[i], slot[5]]));
+  await seed(data.event.key, selected, {
+    "day1:main-stage:twenty:10:0:10:20": { cancelled: true },
+    "day1:main-stage:twenty-one:10:1:10:22": { startOffset: -1, endOffset: -1 },
+  });
+  await openGrid();
+  for (const [key, name, start, end, duration, stars, status] of slots) {
+    const times = key === "twenty-one" ? ["10:00-10:21"] :
+      duration === 19 ? [start, end] : [`${start}-${end}`];
+    const layout = await measure(name, times, status);
+    checkLabels(name, layout, stars, key === "long");
+    assert.ok(Math.abs(layout.bounds.height - (duration * 2.4 - 4)) < 0.05, name);
+    assert.equal(layout.bounds.width, 116, name);
+    assert.equal(layout.offset, start === "10:30" ? 74 : 2, name);
+  }
+
+  const scroll = page.locator("#my-grid-scroll-container");
+  assert.equal(await scroll.evaluate(el => el.scrollLeft), 0);
+  const target = card(slots[1][1]);
+  const point = await cardCenter(target);
+  assert.ok(await scroll.evaluate(el => el.scrollLeft > 0));
+  assert.ok(await target.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), point));
+  await page.touchscreen.tap(...point);
+  selected[ids[1]] = 2;
+  assert.deepEqual(await readSelections(), selected);
+  await press("#my-style-list-btn");
+  assert.deepEqual(await listSelections(), selected);
+  await page.reload();
+  await page.locator("#stage-columns .cursor-pointer").first().waitFor();
+  await openGrid();
+  checkLabels(slots[1][1], await measure(slots[1][1], ["10:00-10:21"], "【変更】"), 2);
+  await press("#my-style-list-btn");
+  assert.deepEqual(await listSelections(), selected);
+  assert.deepEqual(await readSelections(), selected);
+});
+
 async function checkClockScroll(t, page, { lineTop, move, my = false, edge, horizontal = false }) {
   const [scrollId, lineId] = my
     ? ["my-grid-scroll-container", "my-current-time-line"]
