@@ -6364,3 +6364,10 @@ test("版33からの更新失敗時は旧版を維持し、再試行後はオフ
 test("版34からの更新失敗時は旧版を維持し、再試行後はオフラインで新版の出演者画面とJSを使う", async t => {
   await checkShellUpgrade(t, 34, ["index.html", "js/timetable/app.js", "js/timetable/artists.js"]);
 });
+
+test("版35からの更新失敗時は旧版を維持し、再試行後はオフラインで新版の出演枠・ステージ調整画面とJSを使う", async t => {
+  await checkShellUpgrade(t, 35, [
+    "index.html", "js/timetable/adjustments.js", "js/timetable/app.js",
+    "js/timetable/model.js", "js/timetable/timeline.js",
+  ]);
+});

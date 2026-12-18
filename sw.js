@@ -1,4 +1,4 @@
-const VERSION = "35";
+const VERSION = "36";
 importScripts("./js/shared/validation.js?v=" + VERSION);
 
 const SCOPE = self.registration.scope;
