@@ -183,6 +183,10 @@ function prepareStageShift(delta) {
     showToast("対象の出演枠を当初の出演順で選んでください。");
     return;
   }
+  if (acts.some(act => act.isTimeAdjustmentOutOfDay)) {
+    showToast("当日の範囲外の調整があるため、一括調整できません。該当する枠の個別調整で、当日内の時刻を再指定するか「変更を解除」を選んでください。");
+    return;
+  }
   const updates = [];
   for (const act of acts) {
     const key = act.adjustmentKey;
