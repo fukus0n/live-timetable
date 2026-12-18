@@ -4732,7 +4732,9 @@ async function checkShellUpgrade(t, oldVersion, files) {
   overrides.set("sw.js", worker.replace(`VERSION = "${version}"`, `VERSION = "${oldVersion}"`));
   const current = files.map(file => read(file).toString());
   // Git履歴を使わず、旧版で保存した各ファイルを識別する。
-  const previous = current.map(text => `/* v${oldVersion} */\n` + text);
+  const previous = current.map((text, i) => files[i].endsWith(".html")
+    ? `<!-- v${oldVersion} -->\n` + text
+    : `/* v${oldVersion} */\n` + text);
   files.forEach((file, i) => overrides.set(file, previous[i]));
   const { page, base } = await rangePage(t, overrides, "allow",
     Object.fromEntries(files.map(file => [file, "public, max-age=600"])));
@@ -4771,4 +4773,8 @@ test("版30からの更新失敗時は旧版の全体表を維持し、再試行
 
 test("版31からの更新失敗時は旧版を維持し、再試行後はオフラインで新版の時刻同期JSを使う", async t => {
   await checkShellUpgrade(t, 31, ["js/timetable/clock.js", "js/timetable/app.js"]);
+});
+
+test("版32からの更新失敗時は旧版を維持し、再試行後はオフラインで新版の★選択画面とJSを使う", async t => {
+  await checkShellUpgrade(t, 32, ["index.html", "js/timetable/app.js", "js/timetable/model.js", "js/timetable/selection.js"]);
 });
