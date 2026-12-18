@@ -23,6 +23,7 @@ export function openActAdjustment(actId, press) {
   $("act-adjustment-start").value = formatTime(act.sh, act.sm);
   $("act-adjustment-end").value = formatTime(act.eh, act.em);
   $("original-slot").textContent = `当初の予定 ${minutesToTime(act.originalStartMinute)}〜${minutesToTime(act.originalEndMinute)}${act.cancelledByStage ? "（ステージ中止中）" : ""}`;
+  $("act-adjustment-time-notice").hidden = !act.isTimeAdjustmentOutOfDay;
   const adjustment = state.scheduleAdjustments.acts[act.adjustmentKey] || {};
   const cancelButton = $("act-adjustment-cancel");
   cancelButton.textContent = adjustment.cancelled ? "中止を取り消す" : "この出演枠を中止";
@@ -187,7 +188,7 @@ function prepareStageShift(delta) {
     const key = act.adjustmentKey;
     const { startOffset: previousStart = 0, endOffset: previousEnd = 0, ...otherFields } =
       state.scheduleAdjustments.acts[key] || {};
-    // 表示と同じく数値に変換し、解釈できない分差は書き換えない。
+    // 保存済みの分差を数値に変換し、解釈できない分差は書き換えない。
     const startOffset = Number(previousStart) + delta;
     const endOffset = Number(previousEnd) + delta;
     const start = act.originalStartMinute + startOffset;

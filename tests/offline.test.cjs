@@ -4889,6 +4889,176 @@ test("モーダルを開いた日と現在日が違えば両日の保存値・�
   }
 });
 
+test("保存済みの当日外調整は全画面で当初時刻を表示し、個別の再指定・解除まで保存値を保つ", async t => {
+  const data = rangeEvent("outside-adjustments");
+  const [first] = data.schedule.day1["main-stage"];
+  data.schedule.day1["main-stage"].push(
+    { ...first, start: "11:00", end: "11:25" },
+    { ...first, start: "21:30", end: "21:55" },
+  );
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day2 = { "main-stage": [first] };
+  const lateAdjustment = "day1:main-stage:artist-a:21:30:21:55";
+  const oldAdjustment = "day1:main-stage:artist-a:10:0:10:24";
+  const saved = {
+    acts: {
+      [firstAdjustment]: { startOffset: -605, endOffset: 5, cancelled: true },
+      [secondAdjustment]: { startOffset: -75, endOffset: -75 },
+      [lateAdjustment]: { startOffset: -5, endOffset: 125 },
+      [oldAdjustment]: { startOffset: -700, cancelled: true },
+    },
+    stages: {},
+  };
+  const raw = JSON.stringify(saved, null, 2);
+  const storageKey = `morimori_adjustments_${data.event.key}`;
+  const starKey = `gg_fes_acts_${data.event.key}`;
+  const ids = ["10:00", "11:00", "21:30"].map(start => `day1:main-stage:artist-a:${start}`);
+  const stars = JSON.stringify({ [ids[0]]: 2, [ids[1]]: 1, [ids[2]]: 1 });
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  await page.evaluate(entries => {
+    for (const [key, value] of entries) localStorage.setItem(key, value);
+  }, [[storageKey, raw], [starKey, stars]]);
+  const stored = () => page.evaluate(key => localStorage.getItem(key), storageKey);
+  const notice = page.locator("#out-of-day-adjustment-notice");
+  const summary = page.locator("#stage-adjustment-summary");
+  const cards = page.locator("#stage-columns .cursor-pointer");
+  const slider = page.locator("#time-slider");
+  const checkAxis = async (firstTick, lastTick, id = "time-axis") => {
+    const ticks = await page.locator(`#${id} > div:not(:first-child)`).allTextContents();
+    assert.deepEqual([ticks[0], ticks.at(-1)], [firstTick, lastTick]);
+  };
+  const checkSlider = async (low, high) => {
+    for (const [key, time] of [["Home", low], ["End", high]]) {
+      await slider.press(key);
+      assert.equal(await page.locator("#simulation-time-display").innerText(), time);
+    }
+  };
+  const checkCards = async (container, expected) => {
+    const entries = (await container.allTextContents()).map(text => [
+      text.match(/\d{2}:\d{2}-\d{2}:\d{2}/)?.[0], text.match(/中止|変更/)?.[0] ?? "",
+    ]);
+    assert.deepEqual(entries, expected);
+  };
+  const expected = [["09:45-10:10", "変更", 1], ["10:00-10:25", "中止", 2], ["21:30-21:55", "", 1]];
+  await page.goto(base + `?event=${data.event.key}`);
+  await checkTimetable(page, data, 540, 1320);
+  await checkCards(cards, expected.map(([time, status]) => [time, status]));
+  await notice.filter({ hasText: /当日の範囲.*2枠/ }).waitFor();
+  await checkAxis("09:00", "22:00");
+  await checkSlider("09:00", "22:00");
+  await page.locator("#day-day2-btn").click();
+  await checkCards(cards, [["10:00-10:25", ""]]);
+  await checkAxis("09:00", "22:00");
+  await checkSlider("09:00", "22:00");
+  await page.locator("#day-day1-btn").click();
+
+  const checkRows = async (rows, separator) => {
+    assert.equal(await rows.count(), expected.length);
+    for (const [time, status, stars] of expected) {
+      const row = rows.filter({ hasText: new RegExp(time.replace("-", separator)) });
+      const text = await row.innerText();
+      assert.equal(text.match(/中止|変更/)?.[0] ?? "", status);
+      assert.equal(await row.locator(".fa-star").count(), stars);
+    }
+  };
+  await page.locator("#schedule-mode-my").click();
+  await checkRows(page.locator("#my-schedule-list > div"), "\\s*〜\\s*");
+  await page.locator("#my-style-grid-btn").click();
+  const myCards = page.locator("#my-stage-columns .cursor-pointer");
+  await checkRows(myCards, "-");
+  await checkAxis("09:00", "22:00", "my-time-axis");
+  await page.locator("#tab-list").click();
+  const directory = page.locator("#artist-directory");
+  await checkRows(directory.locator("[data-act-id]"), "〜");
+  await directory.getByText(data.artists[0].name, { exact: true }).click();
+  const detail = page.locator("#artist-detail-modal");
+  const rows = detail.locator("#modal-schedule-list > div");
+  assert.equal(await rows.count(), 4);
+  await checkRows(rows.filter({ hasText: "[1日]" }), "\\s*〜\\s*");
+  await detail.locator("button[aria-label=閉じる]").click();
+  await detail.waitFor({ state: "hidden" });
+  assert.equal(await stored(), raw);
+  await page.reload();
+  await checkTimetable(page, data, 540, 1320);
+  await checkCards(cards, expected.map(([time, status]) => [time, status]));
+  await notice.filter({ hasText: "2枠" }).waitFor();
+  assert.equal(await stored(), raw);
+
+  await page.locator("#schedule-adjust-toggle").click();
+  await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+  assert.match(await summary.innerText(), /時刻変更 1 \/ 3 枠/);
+  await page.locator("#shift-from").selectOption({ index: 1 });
+  await page.locator("#shift-to").selectOption({ index: 1 });
+  await shiftStageBy(page, 5);
+  saved.acts[secondAdjustment] = { startOffset: -70, endOffset: -70 };
+  assert.deepEqual(JSON.parse(await stored()), saved);
+  for (const cancelled of [true, false]) {
+    await page.locator("#stage-adjustment-cancel").click();
+    saved.stages["day1:main-stage"] = { cancelled };
+    assert.deepEqual(JSON.parse(await stored()), saved);
+    assert.deepEqual(await cards.locator(".slot-status").allTextContents(),
+      cancelled ? ["中止", "中止", "中止"] : ["変更", "中止"]);
+    assert.match(await summary.innerText(), /時刻変更 1 \/ 3 枠/);
+    assert.match(await notice.textContent(), /2枠/);
+  }
+  await page.locator('button[data-action="closeStageAdjustment"]').click();
+
+  const actModal = page.locator("#act-adjustment-modal");
+  const openAct = async (card, start, end) => {
+    await card.click();
+    await actModal.waitFor();
+    assert.equal(await actModal.locator("#act-adjustment-start").inputValue(), start);
+    assert.equal(await actModal.locator("#act-adjustment-end").inputValue(), end);
+    assert.match(await actModal.locator("#act-adjustment-time-notice").innerText(), /当日の範囲/);
+  };
+  await openAct(cards.filter({ hasText: "10:00-10:25" }), "10:00", "10:25");
+  assert.equal(await actModal.locator("#act-adjustment-cancel").innerText(), "中止を取り消す");
+  await actModal.locator("#act-adjustment-start").fill("10:05");
+  await actModal.getByRole("button", { name: "時刻を保存" }).click();
+  await actModal.waitFor({ state: "hidden" });
+  saved.acts[firstAdjustment] = { startOffset: 5, endOffset: 0, cancelled: true };
+  assert.deepEqual(JSON.parse(await stored()), saved);
+  await notice.filter({ hasText: "1枠" }).waitFor();
+
+  await openAct(cards.last(), "21:30", "21:55");
+  await actModal.getByRole("button", { name: "変更を解除" }).click();
+  await actModal.waitFor({ state: "hidden" });
+  delete saved.acts[lateAdjustment];
+  await notice.waitFor({ state: "hidden" });
+  const updatedRaw = await stored();
+  assert.deepEqual(JSON.parse(updatedRaw), saved);
+  await page.reload();
+  await checkTimetable(page, data, 540, 1320);
+  await checkCards(cards, [["09:50-10:15", "変更"], ["10:05-10:25", "中止"], ["21:30-21:55", ""]]);
+  assert.equal(await notice.isVisible(), false);
+  await checkAxis("09:00", "22:00");
+  assert.equal(await stored(), updatedRaw);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), starKey), stars);
+});
+
+test("保存済みの当日外調整を除外しても00:00と23:59の調整を復元する", async t => {
+  const { page, open, cards, stored, reload } = await adjustmentPage(t);
+  const raw = JSON.stringify({
+    acts: {
+      [firstAdjustment]: { startOffset: -600, endOffset: -600 },
+      [secondAdjustment]: { startOffset: 754, endOffset: 754 },
+    },
+    stages: {},
+  }, null, 2);
+  await open(raw, 0, 1439);
+  await reload(0, 1439);
+  assert.match(await cards.first().textContent(), /00:00-00:25/);
+  assert.match(await cards.last().textContent(), /23:34-23:59/);
+  assert.equal(await page.locator("#out-of-day-adjustment-notice").isVisible(), false);
+  const ticks = page.locator("#time-axis > div:not(:first-child)");
+  assert.deepEqual([await ticks.first().textContent(), await ticks.last().textContent()], ["00:00", "23:30"]);
+  await page.locator("#time-slider").press("Home");
+  assert.equal(await page.locator("#simulation-time-display").innerText(), "00:00");
+  await page.locator("#time-slider").press("End");
+  assert.equal(await page.locator("#simulation-time-display").innerText(), "23:59");
+  assert.equal(await stored(), raw);
+});
+
 test("ステージ一括移動で文字列の分差を数値加算し、書込例外後も再試行できる", async t => {
   const { page, key, open, cards, stage, stored, reload } = await adjustmentPage(t);
   const untouched = {

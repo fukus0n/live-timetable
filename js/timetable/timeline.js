@@ -23,7 +23,8 @@ export function createTimeAxis(containerId, hasHeader) {
   spacer.style.height = hasHeader ? `${headerHeight}px` : "0px";
   axis.appendChild(spacer);
 
-  for (let m = 0; m <= (state.endHour - state.startHour) * 60; m += 30) {
+  const axisMinutes = Math.min(state.endHour * 60, 1439) - state.startHour * 60;
+  for (let m = 0; m <= axisMinutes; m += 30) {
     const tick = document.createElement("div");
     tick.className =
       "absolute right-1 text-slate-400 font-outfit text-[9.5px] font-black select-none pointer-events-none";

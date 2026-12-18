@@ -115,6 +115,7 @@
       ></p>
     </header>
     <p id="setting-notice" role="status" class="flex-none bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-700" hidden></p>
+    <p id="out-of-day-adjustment-notice" role="status" class="flex-none bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-700" hidden></p>
 
     <!-- タブ -->
     <nav class="bg-white border-b border-slate-200 flex-none z-20 shadow-sm">
@@ -446,6 +447,7 @@
       <form class="w-full max-w-sm rounded-2xl bg-white p-4 shadow-2xl" data-dialog-body>
         <h2 id="act-adjustment-title" class="text-sm font-black">出演枠を調整</h2>
         <p id="original-slot" class="mt-1 text-xs text-slate-600"></p>
+        <p id="act-adjustment-time-notice" class="mt-1 text-xs text-amber-700" hidden>保存済みの時刻変更が当日の範囲を超えているため、当初の時刻を表示しています。</p>
         <div class="my-4 grid grid-cols-2 gap-3">
           <label class="text-[10px] font-bold text-slate-600">開始時刻<input id="act-adjustment-start" type="time" required step="60" min="00:00" max="23:59" class="mt-1 w-full rounded-lg border border-slate-200 px-2 py-2 text-xs" /></label>
           <label class="text-[10px] font-bold text-slate-600">終了時刻<input id="act-adjustment-end" type="time" required step="60" min="00:00" max="23:59" class="mt-1 w-full rounded-lg border border-slate-200 px-2 py-2 text-xs" /></label>
