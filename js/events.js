@@ -98,12 +98,14 @@ function makeEventCard(event, { importedRaw = null } = {}) {
 
   const title = document.createElement("h3");
   title.className = "text-sm font-black";
+  title.style.overflowWrap = "anywhere";
   title.textContent = event.name;
   card.appendChild(title);
 
   if (event.shortName) {
     const shortName = document.createElement("p");
     shortName.className = "mt-0.5 text-[11px] text-slate-500";
+    shortName.style.overflowWrap = "anywhere";
     shortName.textContent = event.shortName;
     card.appendChild(shortName);
   }
