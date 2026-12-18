@@ -255,6 +255,102 @@ async function checkTimetable(page, data, min = 600, max = 1320) {
   assert.deepEqual(await page.locator("#time-slider").evaluate(el => [+el.min, +el.max]), [min, max]);
 }
 
+test("イベント一覧の長い名称と結果通知が収まり、カードをタップして操作できる", async t => {
+  const base = await startServer(t, new Map());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 680 }, isMobile: true, hasTouch: true, serviceWorkers: "block",
+  });
+  page.setDefaultTimeout(10000);
+  const listUrl = base + "events.html";
+  await page.goto(listUrl);
+  const long = rangeEvent("test-long-card", null);
+  long.event.name = "ResponsiveName".repeat(20);
+  long.event.shortName = "W".repeat(48);
+  const normal = rangeEvent("test-normal-card", null);
+  normal.event.name = "イベント名";
+  const cards = page.locator("#imported-events article");
+  const longCard = cards.filter({ has: page.getByRole("heading", { name: long.event.name, exact: true }) });
+  const normalCard = cards.filter({ has: page.getByRole("heading", { name: normal.event.name, exact: true }) });
+  const message = page.locator("#import-message");
+  const checkMessage = async expected => {
+    await message.filter({ hasText: expected }).waitFor();
+    assert.equal(await message.textContent(), expected);
+    assert.ok(await message.evaluate(el => el.scrollWidth <= el.clientWidth), "通知の文字が横に溢れない");
+  };
+  const checkCards = async width => {
+    assert.equal(await cards.count(), 2);
+    assert.equal(await longCard.locator("h3").textContent(), long.event.name);
+    assert.equal(await longCard.locator("h3 + p").textContent(), long.event.shortName);
+    const layout = await cards.evaluateAll(items => {
+      const boxes = items.map(card => card.getBoundingClientRect());
+      const textInside = items.every((card, index) => {
+        const box = boxes[index];
+        return [...card.querySelectorAll("h3, h3 + p")].every(label => {
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          return [...range.getClientRects()].every(rect =>
+            rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom);
+        });
+      });
+      return {
+        width: document.documentElement.scrollWidth,
+        sameRow: boxes[0].top === boxes[1].top,
+        separateColumns: boxes[0].right <= boxes[1].left || boxes[1].right <= boxes[0].left,
+        textInside,
+      };
+    });
+    assert.equal(layout.textInside, true, `${width}pxで名称が自分のカードの内側に収まる`);
+    assert.equal(layout.width, width, `${width}pxで文書が横に溢れない`);
+    assert.equal(layout.sameRow, width >= 640, `${width}pxで列数を切り替える`);
+    if (width >= 640) assert.ok(layout.separateColumns);
+  };
+
+  await importEvent(page, normal);
+  await normalCard.waitFor();
+  await importEvent(page, long);
+  await checkMessage(`「${long.event.name}」を追加しました。タイテを開くから表示できます。`);
+  for (const width of [320, 639, 640, 1024]) {
+    await page.setViewportSize({ width, height: 680 });
+    await checkCards(width);
+  }
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.reload();
+  await longCard.waitFor();
+  await checkCards(320);
+
+  for (const [card, data] of [[longCard, long], [normalCard, normal]]) {
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      card.getByRole("button", { name: "JSONを書き出す" }).tap(),
+    ]);
+    assert.equal(download.suggestedFilename(), data.event.key + ".json");
+    assert.deepEqual(JSON.parse(fs.readFileSync(await download.path())), data);
+    await checkMessage(`「${data.event.name}」のJSONを書き出しました。`);
+    await card.getByRole("link", { name: "タイテを開く" }).tap();
+    await page.waitForURL(base + `index.html?event=${data.event.key}&source=imported`);
+    await checkTimetable(page, data);
+    await page.goto(listUrl);
+  }
+
+  const builtin = catalog[0];
+  const builtinCard = page.locator("#builtin-events article").filter({
+    has: page.getByRole("heading", { name: builtin.name, exact: true }),
+  });
+  await builtinCard.getByRole("link", { name: "タイテを開く" }).tap();
+  await page.waitForFunction(name => document.title === name + " マイタイテ", builtin.name);
+  assert.equal(new URL(page.url()).searchParams.get("event"), builtin.key);
+  await page.goto(listUrl);
+
+  page.once("dialog", dialog => dialog.accept());
+  await normalCard.getByRole("button", { name: "取込JSONを削除", exact: true }).tap();
+  await checkMessage("取込JSONを削除しました。");
+  await page.reload();
+  await longCard.waitFor();
+  assert.equal(await normalCard.count(), 0);
+});
+
 test("timeRange が不正なら新規取込と同キーの置換を拒否する", async t => {
   const { page, base } = await rangePage(t, new Map());
   const good = rangeEvent("test-import", customRange);
