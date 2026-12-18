@@ -4,10 +4,10 @@
 
 | 推奨順 | チケット | 状態 | 優先度 | 難易度 | 依存先 | ④担当 | `develop` / `main` |
 |---|---|---|---|---|---|---|---|
-| 1 | [T-001 現在の版にない★を保持する](tickets/T-001.md) | ④完了・全119件合格 | 高 | 高 | なし | `tt-senior-developer`（GPT-6.3 Astra / High） | 未反映 |
-| 2 | [T-002 複数候補に当たる旧★を保留する](tickets/T-002.md) | ④完了・同名案内はT-003で再検証済み | 中 | 高 | T-001 | `tt-senior-developer`（GPT-6.3 Astra / High） | 未反映 |
-| 3 | [T-003 曖昧な旧★を明示操作で解決する](tickets/T-003.md) | ④再レビュー差戻し対応済み・全132件合格 | 中 | 高 | T-002 | `tt-senior-developer`（GPT-6.3 Astra / High） | 未反映 |
-| 4 | [T-004 版32から33への切替と配信回帰](tickets/T-004.md) | ④完了・全128件合格 | 高 | 高 | T-001、T-002、T-003 | `tt-senior-developer`（GPT-6.3 Astra / High） | 未反映 |
+| 1 | [T-001 現在の版にない★を保持する](tickets/T-001.md) | ⑤合格・全119件合格 | 高 | 高 | なし | `tt-senior-developer`（GPT-6.3 Astra / High） | `1f66868` / `3bba3cc` |
+| 2 | [T-002 複数候補に当たる旧★を保留する](tickets/T-002.md) | ⑤合格・同名案内はT-003で再検証済み | 中 | 高 | T-001 | `tt-senior-developer`（GPT-6.3 Astra / High） | `1f66868` / `3bba3cc` |
+| 3 | [T-003 曖昧な旧★を明示操作で解決する](tickets/T-003.md) | ⑤合格・全132件合格 | 中 | 高 | T-002 | `tt-senior-developer`（GPT-6.3 Astra / High） | `ab5fd5f` / `81f3a21` |
+| 4 | [T-004 版32から33への切替と配信回帰](tickets/T-004.md) | ⑤合格・全128件合格 | 高 | 高 | T-001、T-002、T-003 | `tt-senior-developer`（GPT-6.3 Astra / High） | `1f66868` / `3bba3cc` |
 
 ## 指摘への対応
 
