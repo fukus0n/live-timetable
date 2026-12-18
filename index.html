@@ -160,7 +160,7 @@
       <!-- ▼ A. 全体タイムテーブル ▼ -->
       <div id="view-all" class="flex-1 min-h-0 flex flex-col gap-2">
         <div
-          class="bg-white rounded-xl shadow-sm border border-slate-100 flex-none overflow-hidden"
+          class="bg-white rounded-xl shadow-sm border border-slate-100 flex flex-col min-h-0 overflow-hidden"
         >
           <div
             class="timetable-control-row px-2.5 py-1.5 flex items-center text-[11px] gap-2"
@@ -216,7 +216,7 @@
           <div
             id="filter-content"
             inert
-            class="filter-transition max-h-0 overflow-hidden bg-slate-50/50"
+            class="filter-transition max-h-0 flex flex-col overflow-hidden bg-slate-50/50"
           >
             <div
               class="p-2.5 pt-1 border-t border-slate-100 flex flex-col gap-2 max-h-64 overflow-y-auto custom-scrollbar"
@@ -227,7 +227,7 @@
 
         <!-- タイムライン表 (w-max min-w-full により赤線が右端まで完全に貫通) -->
         <div
-          class="flex-1 min-h-0 relative bg-white rounded-xl shadow-sm border border-slate-100 overflow-hidden"
+          class="timetable-grid-panel min-h-0 relative bg-white rounded-xl shadow-sm border border-slate-100 overflow-hidden"
         >
           <div
             class="w-full h-full overflow-x-auto overflow-y-auto custom-scrollbar scroll-smooth"
