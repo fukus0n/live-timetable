@@ -5441,6 +5441,13 @@ async function delayedSettingPage(t, withLegacySelection = false) {
     await tab.goto(base + "?event=pending");
     await checkTimetable(tab, data, withLegacySelection ? 60 : 600);
   }
+  const release = await delaySettingChecks(page);
+  const stored = () => other.evaluate(() => ({ ...localStorage }));
+  const acts = page.locator("#stage-columns .cursor-pointer");
+  return { page, other, acts, raw, setImport, stored, release };
+}
+
+async function delaySettingChecks(page) {
   // JSON応答を操作ごとに保留し、解放順と別タブの先行保存を制御する。
   await page.evaluate(() => {
     window.pending = [];
@@ -5450,16 +5457,230 @@ async function delayedSettingPage(t, withLegacySelection = false) {
       return Promise.resolve({ ok: true, json: () => new Promise(resolve => pending.push(resolve)) });
     };
   });
-  const release = async (index = 0, conflict = false) => {
+  return async (index = 0, conflict = false) => {
     await page.waitForFunction(i => pending.length > i, index);
     await page.evaluate(([i, catalog]) => pending.splice(i, 1)[0](catalog), [
       index, JSON.parse(rangeCatalog(rangeEvent(conflict ? "pending" : "builtin")).get("data/event-catalog.json")),
     ]);
   };
-  const stored = () => other.evaluate(() => ({ ...localStorage }));
-  const acts = page.locator("#stage-columns .cursor-pointer");
-  return { page, other, acts, raw, setImport, stored, release };
 }
+
+test("ステージ連続移動は収録・取込で選択した全枠を押すたびに順番に保存する", async t => {
+  function stageEvent(key) {
+    const data = rangeEvent(key);
+    const slots = data.schedule.day1["main-stage"];
+    slots.push({ ...slots[0], start: "11:00", end: "11:25" }, { ...slots[0], start: "12:00", end: "12:25" });
+    return data;
+  }
+  const { page, base } = await rangePage(t, rangeCatalog(stageEvent("builtin")));
+  const expected = delta => ({
+    acts: {
+      [firstAdjustment]: { startOffset: delta ? 5 + delta : "5", endOffset: delta ? 2 + delta : "2", cancelled: true },
+      ...(delta ? { [secondAdjustment]: { startOffset: delta, endOffset: delta } } : {}),
+      "day1:main-stage:artist-a:12:0:12:25": { startOffset: "4" },
+      "day1:main-stage:artist-a:10:0:10:24": { cancelled: true },
+    },
+    stages: { "day2:main-stage": { cancelled: true } },
+  });
+  for (const key of ["builtin", "pending"]) {
+    const data = stageEvent(key);
+    const storageKey = "morimori_adjustments_" + key;
+    await page.evaluate(([key, data, initial]) => {
+      if (data.event.key === "pending") localStorage.setItem("morimori.custom-event.pending", JSON.stringify(data));
+      localStorage.setItem(key, JSON.stringify(initial));
+    }, [storageKey, data, expected(0)]);
+    await page.goto(base + "?event=" + key);
+    await checkTimetable(page, data);
+    const release = key === "pending" && await delaySettingChecks(page);
+    await page.evaluate(key => {
+      window.writes = [];
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (name, value) {
+        setItem.call(this, name, value);
+        if (name === key) writes.push(JSON.parse(value));
+      };
+    }, storageKey);
+    await page.locator("#schedule-adjust-toggle").click();
+    await page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true }).click();
+    await page.locator("#shift-to").selectOption({ index: 1 });
+    for (const delta of [5, 10, 10, -5]) await shiftStageBy(page, delta);
+    const totals = [5, 15, 25, 20];
+    if (release) {
+      for (const total of totals) {
+        await release();
+        assert.deepEqual(await page.evaluate(() => writes.at(-1)), expected(total));
+      }
+    }
+    assert.deepEqual(await page.evaluate(() => writes), totals.map(expected));
+    await page.reload();
+    await checkTimetable(page, data);
+    assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), storageKey), expected(20));
+    const cards = page.locator("#stage-columns .cursor-pointer");
+    assert.match(await cards.first().textContent(), /10:25-10:47/);
+    assert.match(await cards.first().textContent(), /中止/);
+    assert.match(await cards.nth(1).textContent(), /11:20-11:45/);
+    assert.match(await cards.last().textContent(), /12:04-12:25/);
+  }
+});
+
+async function openPendingStage(page) {
+  await page.locator("#schedule-adjust-toggle").click();
+  const stage = page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true });
+  await stage.click();
+  return {
+    stage,
+    summary: page.locator("#stage-adjustment-summary"),
+    cancel: page.locator("#stage-adjustment-cancel"),
+    clear: page.locator("button[data-action=clearStageAdjustments]"),
+    close: page.locator("button[data-action=closeStageAdjustment]"),
+    shift: page.locator('[data-action=shiftStageSchedule][data-value="5"]'),
+  };
+}
+
+test("ステージ連続移動の2回目が日付境界を越えると1回目の全枠を維持する", async t => {
+  const data = rangeEvent("pending");
+  data.schedule.day1["main-stage"].push({ artistKey: "artist-a", start: "23:29", end: "23:54" });
+  const { page, base } = await rangePage(t, rangeCatalog(rangeEvent("builtin")));
+  await page.evaluate(data => localStorage.setItem("morimori.custom-event.pending", JSON.stringify(data)), data);
+  await page.goto(base + "?event=pending");
+  await checkTimetable(page, data, 600, 1439);
+  const release = await delaySettingChecks(page);
+  const { summary, cancel } = await openPendingStage(page);
+  await shiftStageBy(page, 5);
+  await shiftStageBy(page, 5);
+  await release();
+  assert.match(await page.locator("#alert-text").textContent(), /当日の範囲を超える/);
+  assert.match(await summary.textContent(), /未保存の移動 1回/);
+  assert.equal(await cancel.isEnabled(), true);
+  assert.equal(await page.evaluate(() => pending.length), 0);
+  await page.reload();
+  await checkTimetable(page, data, 600, 1439);
+  const cards = page.locator("#stage-columns .cursor-pointer");
+  assert.match(await cards.first().textContent(), /10:05-10:30/);
+  assert.match(await cards.last().textContent(), /23:34-23:59/);
+});
+
+test("ステージ連続移動は照会・書込の失敗時に残りを中断し、確定値から手動再試行できる", async t => {
+  const { page, release, stored } = await delayedSettingPage(t);
+  const { summary, cancel, clear, shift } = await openPendingStage(page);
+  const checkSaved = async delta => {
+    const offsets = { startOffset: delta, endOffset: delta };
+    const expected = { acts: { [firstAdjustment]: offsets, [secondAdjustment]: offsets }, stages: {} };
+    assert.deepEqual(JSON.parse((await stored()).morimori_adjustments_pending), expected);
+    assert.deepEqual(await page.evaluate(async () =>
+      (await import("./js/timetable/model.js")).state.scheduleAdjustments), expected);
+  };
+  for (const [failure, total] of [["照会", 5], ["書込", 20]]) {
+    for (const delta of [5, 10, -5]) await shiftStageBy(page, delta);
+    await release();
+    await checkSaved(total);
+    assert.match(await summary.textContent(), /処理中 残り2回/);
+    assert.equal(await cancel.isDisabled(), true);
+    assert.equal(await clear.isDisabled(), true);
+    if (failure === "照会") {
+      await page.evaluate(() => pending.shift()(null));
+      assert.match(await page.locator("#alert-text").textContent(), /重複を確認できない/);
+    } else {
+      await page.evaluate(() => {
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+          if (name !== "morimori_adjustments_pending") return setItem.call(this, name, value);
+          Storage.prototype.setItem = setItem;
+          throw new DOMException("test", "QuotaExceededError");
+        };
+      });
+      await release();
+      assert.match(await page.locator("#alert-text").textContent(), /保存できませんでした/);
+    }
+    await checkSaved(total);
+    assert.equal(await page.evaluate(() => pending.length), 0);
+    assert.match(await summary.textContent(), /未保存の移動 2回/);
+    for (const control of [shift, cancel, clear]) assert.equal(await control.isEnabled(), true);
+    await shiftStageBy(page, 10);
+    await release();
+    await checkSaved(total + 10);
+    assert.doesNotMatch(await summary.textContent(), /処理中|未保存/);
+  }
+  await cancel.click();
+  for (const control of [shift, cancel, clear]) assert.equal(await control.isDisabled(), true);
+  await release();
+  assert.match(await summary.textContent(), /中止中/);
+  page.once("dialog", dialog => dialog.accept());
+  await clear.click();
+  await page.waitForFunction(() => pending.length === 1);
+  for (const control of [shift, cancel, clear]) assert.equal(await control.isDisabled(), true);
+  await release();
+  for (const control of [shift, cancel, clear]) assert.equal(await control.isEnabled(), true);
+  assert.deepEqual(JSON.parse((await stored()).morimori_adjustments_pending), { acts: {}, stages: {} });
+});
+
+test("ステージ連続移動は開き直し・範囲・日付・モード変更で待機分を捨て、取込原文と先行保存を保護する", async t => {
+  const { page, other, raw, setImport, release, stored } = await delayedSettingPage(t);
+  const { close, stage, cancel, summary } = await openPendingStage(page);
+  const start = async () => {
+    await shiftStageBy(page, 5);
+    await shiftStageBy(page, 10);
+    assert.equal(await page.evaluate(() => pending.length), 1);
+    assert.equal(await cancel.isDisabled(), true);
+  };
+  const initial = await stored();
+  for (const change of [
+    async () => { await close.click(); await stage.click(); },
+    async () => {
+      await page.locator("#shift-to").selectOption({ index: 0 });
+      await page.locator("#shift-to").selectOption({ index: 1 });
+    },
+    // 通常は背面が inert になるため、日・モードの切替ハンドラーを直接発火する。
+    () => page.evaluate(() => {
+      document.getElementById("day-day2-btn").click();
+      document.getElementById("day-day1-btn").click();
+    }),
+    () => page.evaluate(() => {
+      document.getElementById("schedule-adjust-toggle").click();
+      document.getElementById("schedule-adjust-toggle").click();
+    }),
+  ]) {
+    await start();
+    await change();
+    assert.equal(await cancel.isEnabled(), true);
+    await shiftStageBy(page, -5);
+    await release();
+    assert.equal(await cancel.isDisabled(), true);
+    assert.deepEqual(await stored(), initial);
+    await close.click();
+    await release();
+    assert.deepEqual(await stored(), initial);
+    await stage.click();
+  }
+  const setEventKey = key => page.evaluate(async key => {
+    (await import("./js/timetable/model.js")).state.activeEventKey = key;
+  }, key);
+  await start();
+  await setEventKey("builtin");
+  await release();
+  assert.equal(await page.evaluate(() => pending.length), 0);
+  assert.deepEqual(await stored(), initial);
+  await setEventKey("pending");
+  await start();
+  await setImport(raw + " ");
+  await release();
+  assert.match(await page.locator("#alert-text").textContent(), /取込データ.*変更/);
+  assert.equal(await page.evaluate(() => pending.length), 0);
+  await setImport(raw);
+  assert.deepEqual(await stored(), initial);
+  await start();
+  await openPendingStage(other);
+  await shiftStageBy(other, 15);
+  await other.locator("#alert-text").filter({ hasText: "15分遅らせました" }).waitFor();
+  const latest = await stored();
+  await release();
+  assert.match(await page.locator("#alert-text").textContent(), /別のタブ/);
+  assert.match(await summary.textContent(), /未保存の移動 2回/);
+  assert.equal(await page.evaluate(() => pending.length), 0);
+  assert.deepEqual(await stored(), latest);
+  await page.reload();
+  await page.locator("#stage-columns .cursor-pointer").first().filter({ hasText: "10:15-10:40" }).waitFor();
+});
 
 test("旧★の専用操作の確認中に表示変更・取込置換・別タブ保存があれば保留し、再読込後の値で移す", async t => {
   const { page, other, raw, setImport, stored, release } = await delayedSettingPage(t, true);
