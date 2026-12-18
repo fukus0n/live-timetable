@@ -1,5 +1,5 @@
 // 両ページから同じスコープで登録する。通信が遅い場合も画面の初期化を止めない。
-export async function offlineStatus(refresh = false) {
+export async function offlineStatus(refresh = false, displayedEvent) {
   if (!("serviceWorker" in navigator)) return null;
   let timer;
   const channel = new MessageChannel();
@@ -12,9 +12,10 @@ export async function offlineStatus(refresh = false) {
       registration = await workers.ready;
     }
     return new Promise((resolve) => {
-      channel.port1.onmessage = event => resolve(event.data);
+      const worker = registration.active;
+      channel.port1.onmessage = event => resolve(registration.active === worker ? event.data : null);
       const type = refresh ? "REFRESH_OFFLINE_CACHE" : "GET_OFFLINE_STATUS";
-      registration.active.postMessage({ type }, [channel.port2]);
+      worker.postMessage({ type, displayedEvent }, [channel.port2]);
     });
   }
   try {

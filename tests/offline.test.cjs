@@ -4542,6 +4542,194 @@ async function updateWorker(page) {
   return worker.evaluate(worker => worker.state);
 }
 
+async function comparisonPage(t, { retry = false, imported = null } = {}) {
+  const first = rangeEvent("first");
+  const second = rangeEvent("second");
+  const overrides = rangeCatalog(first, second);
+  const { page, base } = await rangePage(t, overrides, "allow");
+  await page.locator("#offline-storage-summary").filter({ hasText: "2/2 件のデータをオフライン保存済み" }).waitFor();
+  if (imported) await imported.seed(page);
+  if (retry) {
+    assert.ok(await page.evaluate(async name => (await caches.open(name)).delete("./data/second.json"),
+      await activeCache(page)));
+  }
+  const url = base + (imported ? "?event=test-remove&source=imported" : "?event=first");
+  await page.goto(url);
+  await checkTimetable(page, imported?.original ?? first);
+  await page.locator(retry ? "#offline-prep-retry" : "#offline-prep-text").filter({
+    hasText: retry ? "再試行" : "準備ができています",
+  }).waitFor();
+  const changeTime = () => {
+    first.schedule.day1["main-stage"][0].start = "10:05";
+    overrides.set("data/first.json", JSON.stringify(first));
+  };
+  return { page, overrides, second, changeTime };
+}
+
+async function checkUpdates(page) {
+  await page.locator("#check-event-updates").click();
+  await page.locator("#check-event-updates:enabled").waitFor();
+  return page.locator("#event-update-result").innerText();
+}
+
+async function checkSavedChange(page, name = "first", time = "10:05") {
+  const reload = page.locator("#reload-updated-event");
+  assert.match(await page.locator("#event-update-result").innerText(), /再読み込み/);
+  assert.ok(await reload.isVisible());
+  const checkDisplay = async (expectedName, expectedTime) => {
+    await checkTimetable(page, rangeEvent("first"));
+    assert.equal(await page.locator("#event-name-display").innerText(), expectedName);
+    assert.ok((await page.locator("#stage-columns").innerText()).includes(expectedTime));
+  };
+  await checkDisplay("first", "10:00");
+  await page.context().setOffline(true);
+  await reload.click();
+  await checkDisplay(name, time);
+}
+
+for (const field of ["項目", "本文"]) {
+  test(`表示中の収録は別タブが${field}だけを更新した後も再読み込みを案内する`, async t => {
+    const { page, overrides, changeTime } = await comparisonPage(t);
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await checkTimetable(other, rangeEvent("first"));
+    if (field === "項目") {
+      const catalog = JSON.parse(overrides.get("data/event-catalog.json"));
+      catalog.events[0].name = "変更後";
+      overrides.set("data/event-catalog.json", JSON.stringify(catalog));
+    } else changeTime();
+    const before = await activeCache(page);
+    assert.match(await checkUpdates(other), /再読み込み/);
+    assert.notEqual(await activeCache(page), before);
+    await checkUpdates(page);
+    assert.equal(await activeCache(page), before);
+    if (field === "項目") await checkSavedChange(page, "変更後", "10:00");
+    else await checkSavedChange(page);
+  });
+}
+
+test("表示中の収録は確認タイムアウト後の保存を次の確認で検出する", { timeout: 30000 }, async t => {
+  const { page, changeTime } = await comparisonPage(t);
+  changeTime();
+  const before = await activeCache(page);
+  await page.clock.install();
+  let hold;
+  const pending = new Promise(resolve => { hold = resolve; });
+  await page.context().route("**/data/second.json", hold, { times: 1 });
+  await page.locator("#check-event-updates").click();
+  const route = await pending;
+  await page.clock.fastForward(30001);
+  await page.locator("#event-update-result").filter({ hasText: "更新を確認できませんでした" }).waitFor();
+  assert.equal(await activeCache(page), before);
+  assert.equal(await page.locator("#reload-updated-event").isVisible(), false);
+  await route.continue();
+  await page.waitForFunction(async name => !(await caches.has(name)), before);
+  await checkUpdates(page);
+  await checkSavedChange(page);
+});
+
+test("表示中の収録は準備の再試行で保存した変更をすぐ案内する", async t => {
+  const { page, changeTime } = await comparisonPage(t, { retry: true });
+  changeTime();
+  await page.locator("#offline-prep-retry").click();
+  await page.locator("#offline-prep-text").filter({ hasText: "準備ができています" }).waitFor();
+  await checkSavedChange(page);
+});
+
+test("表示中の収録はWorker版更新で先に保存した変更を検出する", async t => {
+  const { page, overrides, changeTime } = await comparisonPage(t);
+  changeTime();
+  overrides.set("sw.js", read("sw.js").toString().replace(/const VERSION = "(\d+)"/,
+    (_, version) => `const VERSION = "${Number(version) + 1}"`));
+  assert.equal(await updateWorker(page), "activated");
+  await checkUpdates(page);
+  await checkSavedChange(page);
+});
+
+test("表示中の収録は照合中に2度世代が切り替わると最新と断定しない", async t => {
+  const { page, changeTime } = await comparisonPage(t);
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await checkTimetable(other, rangeEvent("first"));
+  const [worker] = page.context().serviceWorkers();
+  // 更新前の差分確認は通し、保存後の比較用に取得した本文だけを保留する。
+  await worker.evaluate(() => {
+    const match = Cache.prototype.match;
+    const target = new URL("data/first.json", self.registration.scope).href;
+    let count = 0, entered;
+    self.readStarted = new Promise(resolve => { entered = resolve; });
+    const resumed = new Promise(resolve => { self.resumeRead = resolve; });
+    Cache.prototype.match = async function (request, ...args) {
+      const response = await match.call(this, request, ...args);
+      if (request === target && ++count === 2) {
+        Cache.prototype.match = match;
+        entered(true);
+        await resumed;
+      }
+      return response;
+    };
+  });
+  await page.locator("#check-event-updates").click();
+  assert.ok(await worker.evaluate(() => Promise.race([
+    self.readStarted, new Promise(resolve => setTimeout(() => resolve(false), 5000)),
+  ])));
+  const before = await activeCache(page);
+  changeTime();
+  await checkUpdates(other);
+  assert.notEqual(await activeCache(page), before);
+  await checkUpdates(other);
+  assert.equal(await activeCache(page), before);
+  await worker.evaluate(() => self.resumeRead());
+  await page.locator("#check-event-updates:enabled").waitFor();
+  assert.doesNotMatch(await page.locator("#event-update-result").innerText(), /最新です|変更はありません/);
+  await checkUpdates(page);
+  await checkSavedChange(page);
+});
+
+test("表示中の収録は同一・他件変更・変更取消と掲載なし・比較情報なしを区別する", async t => {
+  const { page, overrides, second, changeTime } = await comparisonPage(t);
+  const reload = page.locator("#reload-updated-event");
+  assert.match(await checkUpdates(page), /最新です/);
+  second.event.name += " 更新";
+  overrides.set("data/second.json", JSON.stringify(second));
+  assert.match(await checkUpdates(page), /現在表示中のイベントに変更はありません/);
+  assert.equal(await reload.isVisible(), false);
+  changeTime();
+  assert.match(await checkUpdates(page), /再読み込み/);
+  overrides.set("data/first.json", JSON.stringify(rangeEvent("first")));
+  await checkUpdates(page);
+  assert.equal(await reload.isVisible(), false);
+  // 以前のWorkerと同様に、比較情報を返さない応答を受け取る。
+  await page.evaluate(() => {
+    const post = ServiceWorker.prototype.postMessage;
+    ServiceWorker.prototype.postMessage = function ({ type }, ports) {
+      ServiceWorker.prototype.postMessage = post;
+      return post.call(this, { type }, ports);
+    };
+  });
+  assert.doesNotMatch(await checkUpdates(page), /最新です|変更はありません|再読み込み/);
+  changeTime();
+  assert.match(await checkUpdates(page), /再読み込み/);
+  overrides.set("data/event-catalog.json", rangeCatalog(second).get("data/event-catalog.json"));
+  assert.doesNotMatch(await checkUpdates(page), /最新です|変更はありません|再読み込み/);
+  assert.equal(await reload.isVisible(), false);
+  assert.match(await page.locator("#offline-event-cache-text").innerText(), /保存されていません/);
+});
+
+test("表示中の取込は準備の再試行で収録と比較せず、原文と4設定を保つ", async t => {
+  const imported = importedRemovalFixture();
+  const { page, changeTime } = await comparisonPage(t, { retry: true, imported });
+  changeTime();
+  await page.locator("#offline-prep-retry").click();
+  await page.locator("#offline-prep-text").filter({ hasText: "準備ができています" }).waitFor();
+  assert.equal(await page.locator("#check-event-updates,#event-update-result,#reload-updated-event").filter({ visible: true }).count(), 0);
+  await imported.checkStorage(page, imported.originalRaw);
+  await page.context().setOffline(true);
+  await page.reload();
+  await checkTimetable(page, imported.original);
+  await imported.checkStorage(page, imported.originalRaw);
+});
+
 async function startLegacyWorker(t) {
   const original = rangeEvent("test-install", null);
   const overrides = rangeCatalog(original);

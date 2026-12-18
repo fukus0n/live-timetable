@@ -266,16 +266,22 @@ async function loadSelectedEvent() {
   eventName.title = selectedEvent.name;
 
   let festivalData = imported;
+  let body;
   if (!festivalData) {
     const response = await fetch(selectedEvent.dataUrl);
     if (!response.ok)
       throw new Error(`${selectedEvent.name}のJSONを読み込めません (HTTP ${response.status})。`);
-    festivalData = await response.json();
+    body = await response.text();
+    festivalData = JSON.parse(body);
   }
   const errors = EventLibrary.validate(festivalData);
   if (errors.length) throw new Error(errors[0]);
   if (festivalData.event.key !== selectedEvent.key)
     throw new Error("イベント一覧のkeyとJSON内のevent.keyが一致しません。");
+  // 表示用の変換や時刻調整を反映する前の、検証を通った収録だけを比較する。
+  state.displayedEvent = imported ? null : {
+    key: selectedEvent.key, item: JSON.stringify(selectedEvent), body,
+  };
   displayedImportRaw = record?.raw;
   showSettingStatus(imported
     ? EventLibrary.importedSettingStatus(selectedEvent.key, catalog)
