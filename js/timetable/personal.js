@@ -1,5 +1,5 @@
 import { $, escapeHtml, timeToMinutes, minutesToTime, showToast, requestRender, showModal, hideModal, isModalOpen } from "./ui.js";
-import { state, canSaveSetting, saveSetting, runSettingChange, cancelPendingSettingChange, checkEditingDay } from "./model.js";
+import { state, canSaveSetting, savePersonalEntries, runSettingChange, cancelPendingSettingChange, checkEditingDay } from "./model.js";
 
 let editingManualEntryId = null;
 let editingDayKey = null;
@@ -134,7 +134,7 @@ function savePersonalEntry(dayKey, values) {
   const wasEditing = editingManualEntryId !== null;
   const editedEntry = wasEditing ? findEditablePersonalEntry(mode, editingManualEntryId) : null;
   if (wasEditing && !editedEntry) return;
-  const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
+  const sourceEntries = mode === "memo" ? state.savedScheduleMemos : state.savedManualEntries;
   const entry = {
     id: editingManualEntryId ?? (window.crypto?.randomUUID?.() ?? `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`),
     dayKey,
@@ -144,9 +144,7 @@ function savePersonalEntry(dayKey, values) {
     ? sourceEntries.map((item) => item === editedEntry ? entry : item)
     : [...sourceEntries, entry];
   try {
-    if (!saveSetting(storageKey, JSON.stringify(nextEntries))) return;
-    if (mode === "memo") state.scheduleMemos = nextEntries;
-    else state.manualEntries = nextEntries;
+    if (!savePersonalEntries(storageKey, nextEntries)) return;
   } catch {
     showToast("保存できませんでした。端末の空き容量を確認してください。");
     return;
@@ -171,12 +169,10 @@ function removePersonalEntry(mode, entryId, storageKey) {
   if (currentPersonalEntryMode !== mode || editingManualEntryId !== entryId) return;
   const entry = findEditablePersonalEntry(mode, entryId);
   if (!entry) return;
-  const sourceEntries = mode === "memo" ? state.scheduleMemos : state.manualEntries;
+  const sourceEntries = mode === "memo" ? state.savedScheduleMemos : state.savedManualEntries;
   const nextEntries = sourceEntries.filter((item) => item !== entry);
   try {
-    if (!saveSetting(storageKey, JSON.stringify(nextEntries))) return;
-    if (mode === "memo") state.scheduleMemos = nextEntries;
-    else state.manualEntries = nextEntries;
+    if (!savePersonalEntries(storageKey, nextEntries)) return;
   } catch {
     showToast("削除できませんでした。もう一度お試しください。");
     return;
