@@ -1,5 +1,6 @@
 import { $, showToast, dismissAlert } from "./ui.js";
 import { state, initData, cancelPendingSettingChange } from "./model.js";
+import { renderLegacySelectionNotice } from "./selection.js";
 import {
   closeActAdjustment,
   saveActAdjustment,
@@ -123,6 +124,7 @@ window.__morimoriStartupStarted = true;
 async function startTimetable() {
   try {
     await initData();
+    renderLegacySelectionNotice();
     bindControls();
     state.currentDay = state.eventDays[0].key;
     initDaySwitcher();

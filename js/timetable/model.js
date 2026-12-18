@@ -15,6 +15,7 @@ export const state = {
   eventDays: [],
   selectedActMap: new Map(),
   unmatchedSelections: new Map(),
+  pendingLegacySelections: new Map(),
   visibleStageIds: new Set(),
   activeTab: "schedule",
   scheduleMode: "all",
@@ -200,18 +201,30 @@ function makeSlots(schedule, stageIds) {
 function restoreSelections() {
   state.selectedActMap.clear();
   state.unmatchedSelections.clear();
+  state.pendingLegacySelections.clear();
   try {
     const saved = JSON.parse(readSetting(state.selectionStorageKey) || "{}");
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
     for (const [id, level] of Object.entries(saved)) {
       if (level === 1 || level === 2) state.unmatchedSelections.set(id, level);
     }
+    // 旧IDは時と分を区切らないため、01:12 と 11:02 などが同じ値になる。
+    // 現行★や中止の有無にかかわらず、全日程の元枠から候補を集める。
     for (const { id, legacyId } of originalSlots) {
-      const level = saved[id] ?? saved[legacyId];
+      if (!state.unmatchedSelections.has(legacyId)) continue;
+      if (!state.pendingLegacySelections.has(legacyId)) state.pendingLegacySelections.set(legacyId, []);
+      state.pendingLegacySelections.get(legacyId).push(id);
+    }
+    for (const { id, legacyId } of originalSlots) {
+      const unique = state.pendingLegacySelections.get(legacyId)?.length === 1;
+      const level = saved[id] ?? (unique ? saved[legacyId] : undefined);
       if (level === 1 || level === 2) state.selectedActMap.set(id, level);
-      // 現行値が優先された旧IDも照合済み。明示解除後に復活させない。
       state.unmatchedSelections.delete(id);
-      state.unmatchedSelections.delete(legacyId);
+      // 一意なら現行値が優先された旧IDも照合済み。複数候補は保存用に残す。
+      if (unique) {
+        state.unmatchedSelections.delete(legacyId);
+        state.pendingLegacySelections.delete(legacyId);
+      }
     }
   } catch {
     showToast("保存済みの★を読み込めませんでした。");

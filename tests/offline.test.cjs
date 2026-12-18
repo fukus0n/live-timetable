@@ -487,6 +487,166 @@ test("収録の更新とオフライン再読込を往復しても未照合の�
   assert.equal(await page.locator("#stage-columns .fa-star").count(), 2);
 });
 
+const selectionB = "day1:main-stage:artist-a:11:02";
+const legacySelection = "d1_0_artist-a_112";
+
+function ambiguousSelectionEvent() {
+  const data = selectionEvent("複数候補");
+  data.schedule.day1["main-stage"].push({ artistKey: "artist-a", start: "11:02", end: "11:22" });
+  return data;
+}
+
+async function openSelections(page, base, data, saved) {
+  const raw = JSON.stringify(saved, null, 2);
+  if (raw) await page.evaluate(value => localStorage.gg_fes_acts_selection = value, raw);
+  await page.goto(base + "?event=selection");
+  await checkTimetable(page, data, 60);
+  if (raw) assert.equal(await page.evaluate(() => localStorage.gg_fes_acts_selection), raw);
+}
+
+test("複数候補の旧★は全日程で保留し、別枠の保存後も候補を案内して各画面の選択から除く", async t => {
+  const data = ambiguousSelectionEvent();
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.schedule.day2 = data.schedule.day1;
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const saved = { [legacySelection]: 2, "d2_0_artist-a_112": 1 };
+  await openSelections(page, base, data, saved);
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 0枠");
+  const notice = page.locator("#legacy-selection-notice");
+  const checkCandidates = async () => {
+    assert.match(await notice.locator("summary").innerText(), /2件.*選び直/);
+    await notice.locator("summary").click();
+    const rows = await notice.locator("li").allInnerTexts();
+    assert.equal(rows.length, 2);
+    for (const [i, row] of rows.entries()) {
+      assert.ok(row.includes(`${i + 1}日`) && row.includes("★".repeat(2 - i)));
+      for (const label of ["出演者名", "メインステージ", "01:12", "11:02"]) assert.ok(row.includes(label));
+    }
+  };
+  await checkCandidates();
+  await page.locator("#day-day2-btn").click();
+  await page.locator('[data-action="toggleFilterAccordion"]').click();
+  await page.locator("#live-stage-filters button").first().click();
+  assert.equal(await page.locator("#stage-columns .cursor-pointer").count(), 0);
+  assert.equal(await notice.locator("li").count(), 2);
+  await page.locator("#day-day1-btn").click();
+  await page.locator("#tab-list").click();
+  await changeSelection(page, selectionC, 1);
+  assert.deepEqual(await savedSelections(page), { ...saved, [selectionC]: 1 });
+  assert.ok(await notice.isVisible());
+  await openSelections(page, base, data);
+  await checkCandidates();
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 1枠");
+  assert.equal(await page.locator("#stage-columns .fa-star").count(), 1);
+  await page.locator("#schedule-mode-my").click();
+  assert.deepEqual(await page.locator("#my-schedule-list [data-act-id]").evaluateAll(
+    items => items.map(item => item.dataset.actId)), [selectionC]);
+  await page.locator("#my-style-grid-btn").click();
+  assert.equal(await page.locator("#my-stage-columns .cursor-pointer").count(), 1);
+  assert.match(await page.locator("#my-stage-columns").innerText(), /10:00/);
+  await page.locator("#tab-list").click();
+  await page.locator("#artist-directory").getByText("出演者名", { exact: true }).click();
+  const rows = page.locator("#modal-schedule-list > div");
+  await rows.first().waitFor();
+  assert.equal(await rows.locator(".fa-star").count(), 1);
+  assert.equal(await rows.filter({ hasText: "10:00" }).locator(".fa-star").count(), 1);
+});
+
+test("複数候補の旧★は両方の現行値と併存し、片方だけ選択済みでも通常解除で他方を選ばない", async t => {
+  const data = ambiguousSelectionEvent();
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const both = { [legacySelection]: 2, [selectionA]: 1, [selectionB]: 1 };
+  await openSelections(page, base, data, both);
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 2枠");
+  assert.equal(await page.locator("#stage-columns .fa-star").count(), 2);
+  await page.locator("#tab-list").click();
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (name !== "gg_fes_acts_selection") return original.call(this, name, value);
+      Storage.prototype.setItem = original;
+      throw new DOMException("test", "QuotaExceededError");
+    };
+  });
+  await page.locator(`#artist-directory [data-act-id="${selectionC}"]`).click();
+  assert.match(await page.locator("#alert-text").innerText(), /空き容量/);
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 2枠");
+  assert.equal(await page.evaluate(() => localStorage.gg_fes_acts_selection), JSON.stringify(both, null, 2));
+  assert.ok(await page.locator("#legacy-selection-notice").isVisible());
+  await changeSelection(page, selectionC, 1);
+  assert.deepEqual(await savedSelections(page), { ...both, [selectionC]: 1 });
+  await openSelections(page, base, data, { [legacySelection]: 1, [selectionA]: 2 });
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 1枠");
+  await page.locator("#tab-list").click();
+  await changeSelection(page, selectionA, 0);
+  assert.deepEqual(await savedSelections(page), { [legacySelection]: 1 });
+  await openSelections(page, base, data);
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 0枠");
+});
+
+test("複数候補の旧★は時刻変更・個別中止・ステージ中止で絞り込まず、同キー保護と同時に案内する", async t => {
+  const data = ambiguousSelectionEvent();
+  const { page, base } = await rangePage(t, rangeCatalog(data));
+  const notice = page.locator("#legacy-selection-notice");
+  const saved = { [legacySelection]: 2 };
+  for (const stage of [false, true]) {
+    const adjustments = {
+      acts: { "day1:main-stage:artist-a:1:12:1:32": { startOffset: 5, endOffset: 5, cancelled: !stage } },
+      stages: { "day1:main-stage": { cancelled: stage } },
+    };
+    await page.evaluate(value => localStorage.morimori_adjustments_selection = JSON.stringify(value), adjustments);
+    await openSelections(page, base, data, { ...saved, [selectionA]: 1 });
+    assert.equal(await page.locator("#check-counter").textContent(), "選択中: 1枠");
+    assert.match(await page.locator("#stage-columns").textContent(), /01:17/);
+    await notice.locator("summary").click();
+    assert.match(await notice.innerText(), /01:12[\s\S]*11:02/);
+    await page.locator("#tab-list").click();
+    await changeSelection(page, selectionA, 0);
+    await page.locator(`#artist-directory [data-act-id="${stage ? selectionB : selectionA}"]`).click();
+    assert.match(await page.locator("#alert-text").innerText(), /中止/);
+    assert.deepEqual(await savedSelections(page), saved);
+  }
+  await page.evaluate(data => {
+    localStorage.removeItem("morimori_adjustments_selection");
+    localStorage.setItem("morimori.custom-event.selection", JSON.stringify(data));
+  }, data);
+  await openSelections(page, base, data);
+  await page.locator("#stage-columns .cursor-pointer").first().click();
+  assert.match(await page.locator("#setting-notice").innerText(), collisionNotice);
+  assert.ok(await notice.isVisible());
+  assert.deepEqual(await savedSelections(page), saved);
+});
+
+test("保留中の旧★が一意になれば現行優先で移行し、日付・ステージ逆順後も同じ枠を選ぶ", async t => {
+  const data = ambiguousSelectionEvent();
+  const overrides = rangeCatalog(data);
+  const { page, base } = await rangePage(t, overrides);
+  await openSelections(page, base, data, { [legacySelection]: 2 });
+  assert.equal(await page.locator("#check-counter").textContent(), "選択中: 0枠");
+  data.schedule.day1["main-stage"].pop();
+  data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
+  data.stages.push({ key: "sub", name: "サブ", category: "live" });
+  data.schedule.day1.sub = data.schedule.day1["main-stage"];
+  data.schedule.day2 = data.schedule.day1;
+  overrides.set("data/selection.json", JSON.stringify(data));
+  for (const level of [2, 1]) {
+    await openSelections(page, base, data, level === 2 ? undefined : { [legacySelection]: 2, [selectionA]: 1 });
+    assert.equal(await page.locator("#legacy-selection-notice").isVisible(), false);
+    assert.equal(await page.locator("#stage-columns .fa-star").count(), level);
+    await page.locator("#tab-list").click();
+    await changeSelection(page, selectionC, 1);
+    assert.deepEqual(await savedSelections(page), { [selectionA]: level, [selectionC]: 1 });
+  }
+  data.event.days.reverse();
+  data.stages.reverse();
+  overrides.set("data/selection.json", JSON.stringify(data));
+  await openSelections(page, base, data);
+  assert.equal(await page.locator("#stage-columns .fa-star").count(), 0);
+  await page.locator("#day-day1-btn").click();
+  await page.locator("#tab-list").click();
+  assert.equal(await page.locator(`#artist-directory [data-act-id="${selectionA}"] .fa-star`).count(), 1);
+});
+
 test("閉じたエリアパネルを操作できず、開閉と選択が画面を往復しても揃う", async t => {
   const data = rangeEvent("area-test");
   data.event.days.push({ key: "day2", date: { day: 2, weekday: "日" } });
