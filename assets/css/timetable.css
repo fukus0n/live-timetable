@@ -2,6 +2,17 @@
 #stage-adjustment-modal > div, #act-adjustment-modal > form { max-height: 90vh; overflow-y: auto; }
 #manual-entry-form { max-height: 100%; overflow-y: auto; }
 #custom-alert { z-index: 130; }
+#custom-alert > button { flex: none; }
+#custom-alert > div {
+  /* 画面との上下余白と通知の上下パディングを引く。 */
+  max-height: calc(100dvh - 3.25rem);
+  overflow: clip;
+}
+#alert-text {
+  overflow-wrap: anywhere;
+  /* 長い出演者名の先頭を切り取り、末尾の時刻と操作結果を残す。 */
+  align-self: flex-end;
+}
 #schedule-adjust-toggle[aria-pressed="true"] { background: #fde68a; color: #78350f; }
 .slot-status { font-size: 8px; font-weight: bold; line-height: 1.25; white-space: nowrap; }
 .short-act-card { padding: 1px 2px; }

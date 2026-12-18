@@ -5525,8 +5525,8 @@ test("モーダルの操作中は日付・タブ・モード・調整に移れ�
   const checkModal = async (id, initial, close, restored) => {
     const modal = page.locator("#" + id);
     assert.equal(await modal.locator(initial).evaluate(el => el === document.activeElement), true, id);
-    // 実際にTab順を両方向にたどる。ブラウザー自身や通知の閉じるボタンは背面操作に含めない。
-    const background = "header, nav, #schedule-mode-switcher, main";
+    // 実際にTab順を両方向にたどり、背面と非表示の通知に入らないことを確認する。
+    const background = "header, nav, #schedule-mode-switcher, main, #custom-alert";
     for (const key of ["Shift+Tab", "Tab"]) {
       for (let i = 0; i < 24; i++) {
         await page.keyboard.press(key);
@@ -5537,6 +5537,7 @@ test("モーダルの操作中は日付・タブ・モード・調整に移れ�
       await page.locator(selector).focus();
       assert.equal(await page.locator(selector).evaluate(el => el === document.activeElement), false, selector);
     }
+    await checkHiddenToast(page);
     const closeButton = modal.locator(close);
     for (let i = 0; i < 20 && !await closeButton.evaluate(el => el === document.activeElement); i++) {
       await page.keyboard.press("Tab");
@@ -5547,6 +5548,7 @@ test("モーダルの操作中は日付・タブ・モード・調整に移れ�
     assert.equal(await restored.evaluate(el => el === document.activeElement), true, id);
   };
   await adjust.click();
+  await page.locator("[data-action=dismissAlert]").click();
   await stage.click();
   // 開く前に始まった長押しの処理が遅れて到着しても、背面にもう一つ開かない。
   await page.evaluate(async () => {
@@ -5572,6 +5574,260 @@ test("モーダルの操作中は日付・タブ・モード・調整に移れ�
     await button.click();
     await checkModal("manual-entry-modal", "#manual-entry-name", "button:text-is('キャンセル')", button);
   }
+});
+
+async function checkHiddenToast(page) {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { root } = await session.send("DOM.getDocument");
+    for (const selector of ["#alert-text", "#custom-alert button"]) {
+      const { nodeId } = await session.send("DOM.querySelector", { nodeId: root.nodeId, selector });
+      const { nodes } = await session.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+      assert.equal(nodes[0]?.ignored, true, selector);
+    }
+  } finally {
+    await session.detach();
+  }
+}
+
+async function pauseToastTimers(page) {
+  const time = Date.now();
+  await page.clock.install({ time: new Date(time) });
+  await page.clock.pauseAt(new Date(time + 1000));
+}
+
+test("通常画面の通知は表示中だけ操作でき、最新の通知が予定の時間まで残る", async t => {
+  const { page } = await personalPage(t, [[], []]);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const listTab = page.locator("#tab-list");
+  const search = page.locator("#artist-search");
+  const alert = page.locator("#custom-alert");
+  const closeAlert = alert.locator("button");
+  const clock = page.locator("#realtime-btn");
+  const slider = page.locator("#time-slider");
+  const checkSearchTabOrder = async () => {
+    await listTab.click();
+    await search.fill("出演");
+    await search.focus();
+    for (const key of ["Tab", "Shift+Tab"]) {
+      for (let i = 0; i < 8; i++) {
+        await page.keyboard.press(key);
+        assert.equal(await closeAlert.evaluate(el => el === document.activeElement), false, key);
+      }
+    }
+    await checkHiddenToast(page);
+  };
+  await checkSearchTabOrder();
+  await page.locator("#tab-schedule").click();
+  await pauseToastTimers(page);
+
+  await clock.press("Enter");
+  assert.match(await alert.innerText(), /現在時刻に自動同期しました/);
+  await page.clock.fastForward(1500);
+  await clock.press("Enter");
+  await page.clock.fastForward(1100);
+  assert.match(await alert.innerText(), /手動コントロールに戻りました/);
+  assert.equal(await alert.evaluate(el => !el.inert && el.classList.contains("opacity-100")), true);
+  const add = page.locator("#stage-columns").getByRole("button", { name: "+追加", exact: true });
+  await add.focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await closeAlert.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  assert.equal(await add.evaluate(el => el === document.activeElement), true);
+  await checkHiddenToast(page);
+  await checkSearchTabOrder();
+
+  await page.locator("#tab-schedule").click();
+  await clock.press("Enter");
+  await slider.focus();
+  await page.clock.fastForward(2500);
+  assert.equal(await slider.evaluate(el => el === document.activeElement), true);
+  await checkHiddenToast(page);
+});
+
+for (const [label, artistName] of [
+  ["短い対照", "X".repeat(48)],
+  ["長い英字", "Z".repeat(2048)],
+  ["長い日本語", "歌".repeat(900)],
+  ["改行入り", "歌\n".repeat(40) + "声"],
+]) {
+  test(`320px幅の長い★通知（${label}）は一覧と詳細で結果を読めて閉じられる`, async t => {
+    const data = rangeEvent("long-artist-toast", null);
+    data.artists[0].name = artistName;
+    const base = await startServer(t, new Map());
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({
+      viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true, serviceWorkers: "block",
+    });
+    page.setDefaultTimeout(10000);
+    await page.goto(base + "events.html");
+    await importEvent(page, data);
+    await page.locator('#imported-events a[href*="event=long-artist-toast&"]').tap();
+    await checkTimetable(page, data);
+    await page.locator("#tab-list").tap();
+    await pauseToastTimers(page);
+
+    const directory = page.locator("#artist-directory");
+    const alert = page.locator("#custom-alert.opacity-100");
+    const close = page.locator("#custom-alert button");
+    const actId = "day1:main-stage:artist-a:10:00";
+    const storageKey = `gg_fes_acts_${data.event.key}`;
+
+    const checkGeometry = async result => {
+      await alert.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+      const point = await close.evaluate((button, result) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        const box = button.parentElement;
+        const text = box.querySelector("#alert-text");
+        const textBounds = text.getBoundingClientRect();
+        const clip = text.parentElement.getBoundingClientRect();
+        const viewport = { top: 0, bottom: innerHeight, left: 0, right: innerWidth };
+        const contains = (bounds, rect) => bounds.top <= rect.top && rect.bottom <= bounds.bottom &&
+          bounds.left <= rect.left && rect.right <= bounds.right;
+        // innerTextで変換された改行はbrになる。末尾のテキストノードで時刻と結果を測る。
+        const lastLine = text.lastChild;
+        const range = document.createRange();
+        range.setStart(lastLine, lastLine.length - result.length);
+        range.setEnd(lastLine, lastLine.length);
+        return {
+          x: x + width / 2, y: y + height / 2,
+          buttonFits: width > 0 && height > 0 && x >= 0 && x + width <= innerWidth &&
+            y >= 0 && y + height <= innerHeight,
+          toastFits: contains(viewport, box.getBoundingClientRect()) && box.scrollWidth <= box.clientWidth,
+          resultRects: [...range.getClientRects()].map(rect => ({
+            visible: rect.width > 0 && rect.height > 0 && contains(viewport, rect) &&
+              contains(clip, rect) && contains(textBounds, rect),
+            rect: rect.toJSON(),
+          })),
+          hitsButton: button.contains(document.elementFromPoint(x + width / 2, y + height / 2)),
+        };
+      }, result);
+      assert.equal(point.buttonFits, true, "閉じるボタン全体が画面内にある");
+      assert.equal(point.toastFits, true, "通知が表示領域に収まる");
+      assert.equal(point.hitsButton, true, "座標上のタップが閉じるボタンに届く");
+      assert.ok(point.resultRects.length && point.resultRects.every(({ visible }) => visible),
+        `時刻と結果「${result}」が画面と通知本文の表示範囲に収まる: ${JSON.stringify(point.resultRects)}`);
+      return point;
+    };
+
+    const checkDismissal = async (act, previous, level, method, rotate = false) => {
+      await act.tap();
+      await alert.waitFor();
+      const result = `(10:00)」${["を外しました", "を追加しました", "を【最優先(★★)】に！"][level]}`;
+      assert.equal(await alert.locator("#alert-text").innerText(), `「${artistName} ${result}`);
+      const selected = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), storageKey);
+      assert.deepEqual(selected, level ? { [actId]: level } : {});
+      let point = await checkGeometry(result);
+      if (rotate) {
+        await page.setViewportSize({ width: 640, height: 320 });
+        point = await checkGeometry(result);
+      }
+      await previous.focus();
+      if (method === "keyboard") {
+        await page.keyboard.press("Tab");
+        assert.equal(await close.evaluate(el => el === document.activeElement), true);
+        await page.keyboard.press("Enter");
+      } else {
+        await page.touchscreen.tap(point.x, point.y);
+      }
+      await alert.waitFor({ state: "hidden" });
+      assert.equal(await previous.evaluate(el => el === document.activeElement), true);
+      await checkHiddenToast(page);
+    };
+
+    const badge = directory.locator(`[data-act-id="${actId}"]`);
+    const search = page.locator("#artist-search");
+    await checkDismissal(badge, search, 1, "keyboard");
+    await checkDismissal(badge, search, 2, "touch");
+    await checkDismissal(badge, search, 0, "touch");
+
+    await directory.getByText(artistName, { exact: true }).tap();
+    await page.clock.runFor(20);
+    const detail = page.locator("#artist-detail-modal");
+    const row = detail.locator("#modal-schedule-list > div");
+    const detailClose = detail.locator("button:text-is('閉じる')");
+    await checkDismissal(row, detailClose, 1, "touch");
+    await checkDismissal(row, detailClose, 2, "keyboard");
+    await checkDismissal(row, detailClose, 0, "touch", true);
+  });
+}
+
+test("ステージ調整中の通知はキーボードとポインターで閉じられ、閉じた操作位置に戻る", async t => {
+  const { page } = await personalPage(t, [[], []]);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const adjust = page.locator("#schedule-adjust-toggle");
+  const stage = page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true });
+  const modal = page.locator("#stage-adjustment-modal");
+  const initial = modal.locator("#shift-from");
+  const closeStage = modal.locator("button[data-action=closeStageAdjustment]");
+  const closeAlert = page.locator("#custom-alert button");
+  await adjust.click();
+  await stage.click();
+  await shiftStageBy(page, 5);
+  assert.match(await page.locator("#alert-text").textContent(), /5分遅らせました/);
+  await closeStage.focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await closeAlert.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  assert.equal(await closeStage.evaluate(el => el === document.activeElement), true);
+  await checkHiddenToast(page);
+
+  await shiftStageBy(page, -5);
+  const previous = modal.locator("#shift-to");
+  await previous.focus();
+  await closeAlert.focus();
+  // 通知を開いている間に、再描画で直前の要素が置き換わった状態を作る。
+  await previous.evaluate(el => el.replaceWith(el.cloneNode(true)));
+  await closeAlert.click({ timeout: 1500 });
+  assert.equal(await initial.evaluate(el => el === document.activeElement), true);
+  await checkHiddenToast(page);
+  await closeStage.press("Enter");
+  assert.equal(await adjust.evaluate(el => el === document.activeElement), true);
+});
+
+test("予定メモの書込み失敗通知が自動で消えた後もフォーム内で入力を続けられる", async t => {
+  const { page, keys, originals, stored } = await personalPage(t, [[], []]);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.locator("#tab-memos").click();
+  const add = page.getByRole("button", { name: personalViews.memos.add, exact: true });
+  await add.click();
+  await page.evaluate(key => {
+    const { setItem } = Storage.prototype;
+    Storage.prototype.setItem = function (name, value) {
+      if (name !== key) return setItem.call(this, name, value);
+      throw new DOMException("test", "QuotaExceededError");
+    };
+  }, keys[1]);
+  await pauseToastTimers(page);
+  const modal = page.locator("#manual-entry-modal");
+  const name = modal.locator("#manual-entry-name");
+  const note = modal.locator("#manual-entry-note");
+  const save = modal.getByRole("button", { name: "保存", exact: true });
+  const cancel = modal.getByRole("button", { name: "キャンセル" });
+  const closeAlert = page.locator("#custom-alert button");
+  await name.fill("未保存の予定");
+  await note.fill("編集中のメモ");
+  await save.press("Enter");
+  assert.match(await page.locator("#alert-text").textContent(), /保存できませんでした/);
+  await page.keyboard.press("Tab");
+  assert.equal(await closeAlert.evaluate(el => el === document.activeElement), true);
+  await page.clock.fastForward(2500);
+  assert.equal(await save.evaluate(el => el === document.activeElement), true);
+  await checkHiddenToast(page);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await cancel.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await note.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press("End");
+  await page.keyboard.insertText("の追記");
+  assert.equal(await name.inputValue(), "未保存の予定");
+  assert.equal(await note.inputValue(), "編集中のメモの追記");
+  assert.deepEqual(await stored(), originals);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await modal.waitFor({ state: "hidden" });
+  assert.equal(await add.evaluate(el => el === document.activeElement), true);
 });
 
 for (const restoration of ["履歴から復帰", "入力イベントなしで値を復元"]) {
