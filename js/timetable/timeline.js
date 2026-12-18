@@ -394,7 +394,14 @@ function renderMyGrid(myActs) {
           : `<i class="fa-solid fa-star text-amber-500 text-[8px] shrink-0"></i>`;
 
       if (duration >= 20) {
-        card.innerHTML = `<div class="flex items-start justify-between min-w-0"><span class="text-[7.5px] font-outfit font-black ${stage.text} opacity-80">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span><span class="text-[7px] font-black px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase scale-85 origin-right shrink-0">${icon}${stage.name.replace(" STAGE", "")}</span></div><div class="text-[9.5px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${stage.text} font-black"><div class="inline-flex mr-0.5">${starsHtml}</div>${status}${name}</div>`;
+        // 20〜22分枠でも時刻行と名前2行が収まるように上下の余白を詰める。
+        if (duration <= 22) card.style.paddingBlock = "1px";
+        card.innerHTML = `
+          <div class="flex items-start justify-between gap-0.5 shrink-0">
+            <span class="shrink-0 truncate text-[7.5px] font-outfit font-black ${stage.text} opacity-80">${formatTime(act.sh, act.sm)}-${formatTime(act.eh, act.em)}</span>
+            <span class="min-w-0 truncate text-[7px] font-black px-1 rounded bg-white/70 border border-slate-200/20 ${stage.text} uppercase scale-85 origin-right">${icon}${stage.name.replace(" STAGE", "")}</span>
+          </div>
+          <div class="text-[9.5px] tracking-tight leading-tight line-clamp-2 mt-0.5 ${stage.text} font-black"><span class="inline-flex mr-0.5">${starsHtml}</span>${status}${name}</div>`;
       } else {
         card.classList.replace("p-1", "short-act-card");
         card.innerHTML = `
