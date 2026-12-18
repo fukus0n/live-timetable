@@ -42,6 +42,33 @@ body {
   border-radius: 3px;
 }
 
+.timetable-event-controls {
+  min-width: 0;
+}
+
+#event-name-display {
+  flex: none;
+  max-width: min(140px, 40%);
+}
+
+.timetable-header-actions {
+  flex: none;
+  white-space: nowrap;
+}
+
+#day-switcher {
+  overflow-x: auto;
+}
+
+#day-switcher button {
+  flex: none;
+  white-space: nowrap;
+}
+
+#day-switcher button:focus-visible {
+  outline-offset: -2px;
+}
+
 .timetable-control-row {
   flex: none;
   flex-wrap: wrap;

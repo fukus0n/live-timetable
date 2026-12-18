@@ -1184,6 +1184,134 @@ test("狭幅のエリア矢印・現在時刻・スライダーをそれぞれ�
   }
 });
 
+test("多日程の取込を320pxで開き、日付とイベント一覧を操作できる", async t => {
+  const base = await startServer(t, new Map());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const narrow = { width: 320, height: 640 };
+  const longName = "ResponsiveName".repeat(20);
+
+  for (const [label, name, shortName] of [
+    ["短名", "短いイベント"],
+    ["短縮名あり", longName, "短縮名"],
+    ["短縮名なし", longName],
+  ]) {
+    await t.test(label, async t => {
+      const page = await browser.newPage({ viewport: narrow, isMobile: true, hasTouch: true, serviceWorkers: "block" });
+      t.after(() => page.close());
+      page.setDefaultTimeout(10000);
+      await page.goto(base + "events.html");
+      const nameDisplay = page.locator("#event-name-display");
+      const link = page.getByRole("link", { name: "イベント一覧" });
+      const counter = page.locator("#check-counter");
+      const daySwitcher = page.locator("#day-switcher");
+      const days = daySwitcher.getByRole("button");
+      const table = page.locator("#timeline-scroll-container");
+
+      const checkHeader = async () => {
+        for (const control of [link, counter]) {
+          const { x, width } = await control.boundingBox();
+          assert.ok(x >= 0 && width > 0 && x + width <= page.viewportSize().width,
+            `${await control.textContent()}が画面内に収まる: x=${x}, 幅=${width}`);
+        }
+        assert.deepEqual(await page.evaluate(() => [scrollX, document.body.scrollLeft, document.documentElement.scrollLeft]), [0, 0, 0]);
+      };
+      const isVisible = async day => {
+        const [clip, button] = await Promise.all([daySwitcher.boundingBox(), day.boundingBox()]);
+        return button.x >= clip.x && button.x + button.width <= clip.x + clip.width;
+      };
+      const checkDay = async index => {
+        assert.equal(await daySwitcher.getByRole("button", { pressed: true }).getAttribute("id"), `day-day${index + 1}-btn`);
+        assert.equal(await table.locator("[title^='出演日']").count(), 1);
+        assert.equal(await table.getByText(`出演日${index + 1}`, { exact: true }).count(), 1);
+      };
+
+      for (let count = 1; count <= 8; count++) {
+        const data = rangeEvent(`header-days-${count}`, customRange);
+        Object.assign(data.event, { name, shortName });
+        data.event.days = [];
+        data.artists = [];
+        data.schedule = {};
+        for (let day = 1; day <= count; day++) {
+          const key = `day${day}`;
+          data.event.days.push({ key, date: { day: day + 10, weekday: "土" } });
+          data.artists.push({ key, name: `出演日${day}` });
+          data.schedule[key] = { "main-stage": [{ artistKey: key, start: "10:00", end: "10:25" }] };
+        }
+        await importEvent(page, data);
+        // 長名の一覧カードには別の幅の問題があるため、取込リンクをEnterで開く。
+        await page.locator(`#imported-events a[href*="event=${data.event.key}&"]`).press("Enter");
+        await checkTimetable(page, data, 540, 1260);
+        await checkHeader();
+        assert.equal(await nameDisplay.textContent(), shortName || name);
+        assert.equal(await nameDisplay.getAttribute("title"), name);
+        assert.ok((await nameDisplay.boundingBox()).width > 0);
+        assert.equal(await days.count(), count);
+
+        const last = days.last();
+        if (count === 8) {
+          assert.equal(await isVisible(last), false);
+          const session = await page.context().newCDPSession(page);
+          const box = await daySwitcher.boundingBox();
+          for (let swipe = 0; swipe < 8 && !(await isVisible(last)); swipe++) {
+            const touch = (type, x) => session.send("Input.dispatchTouchEvent", {
+              type, touchPoints: x === undefined ? [] : [{ x, y: box.y + 8 }],
+            });
+            await touch("touchStart", box.x + box.width - 6);
+            await touch("touchMove", box.x + box.width * 0.5);
+            await touch("touchMove", box.x + 6);
+            await new Promise(resolve => setTimeout(resolve, 180));
+            await touch("touchEnd");
+          }
+          assert.ok(await isVisible(last), "日付群のタッチスクロールで最終日を表示できる");
+          await session.detach();
+          await checkHeader();
+        }
+        await last.tap();
+        await checkDay(count - 1);
+        await checkHeader();
+
+        if (count === 8) {
+          for (const size of [{ width: 1024, height: 640 }, narrow]) {
+            await page.setViewportSize(size);
+            await checkHeader();
+            await checkDay(7);
+            assert.ok(await isVisible(last), "幅が変わっても選択中の日付を表示する");
+          }
+          const left = (await table.boundingBox()).x;
+          const checkFocus = async day => {
+            assert.equal(await day.evaluate(el => el === document.activeElement), true);
+            assert.equal(await isVisible(day), true, `フォーカスした ${await day.textContent()} 全体が見える`);
+            await checkHeader();
+            assert.equal((await table.boundingBox()).x, left);
+          };
+          await days.first().focus();
+          for (let index = 0; index < count; index++) {
+            await checkFocus(days.nth(index));
+            await page.keyboard.press("Enter");
+            await checkDay(index);
+            await page.keyboard.press("Tab");
+          }
+          assert.ok(await link.evaluate(el => el === document.activeElement));
+          for (let index = count - 1; index >= 0; index--) {
+            await page.keyboard.press("Shift+Tab");
+            await checkFocus(days.nth(index));
+          }
+          await page.keyboard.press("Enter");
+          await checkDay(0);
+          const filter = page.locator("#filter-toggle");
+          await filter.tap();
+          await page.locator("#live-stage-filters button").first().tap();
+          assert.equal(await table.getByText("出演日1", { exact: true }).count(), 0);
+        }
+
+        await link.tap();
+        await page.waitForURL(base + "events.html");
+      }
+    });
+  }
+});
+
 test("低い横画面でエリアの末尾をタッチ操作して全体表を確認できる", async t => {
   const base = await startServer(t, new Map());
   const browser = await chromium.launch();
@@ -1362,6 +1490,33 @@ test("低い横画面でエリアの末尾をタッチ操作して全体表を�
     assert.equal(all.columns.filter(name => name.includes("ennichi エリア")).length, 8);
     assert.equal(all.count, count(all.columns.length));
     await checkTable();
+  });
+
+  await t.test("GGF 2026とTIF 2016の日付切替後に横画面でエリア末尾と全体表を操作", async t => {
+    const page = await openPage(t, "block");
+    const { toggle, tap, reach, selection, checkTable } = await controls(page);
+    for (const item of catalog) {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.goto(base + `index.html?event=${item.key}`);
+      await page.locator("#data-load-error").waitFor({ state: "hidden" });
+      const lastDay = page.locator("#day-switcher button").last();
+      const link = page.getByRole("link", { name: "イベント一覧" });
+      assert.equal(await page.locator("#event-name-display").textContent(), item.shortName);
+      const linkBox = await link.boundingBox();
+      assert.ok(linkBox.x >= 0 && linkBox.x + linkBox.width <= 320);
+      await lastDay.tap();
+      assert.equal(await lastDay.getAttribute("aria-pressed"), "true");
+      await page.setViewportSize(landscape);
+      await toggle(true);
+      const manual = page.locator("#manual-stage-filters button");
+      const before = await selection();
+      await reach(manual);
+      await tap(manual);
+      assert.deepEqual((await selection()).columns, before.columns.slice(0, -1));
+      await checkTable();
+      await tap(link);
+      await page.waitForURL(base + "events.html");
+    }
   });
 });
 

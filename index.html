@@ -46,21 +46,21 @@
     <header
       class="bg-gradient-to-r from-pink-500 via-purple-500 to-orange-400 text-white shadow-sm px-3 py-1.5 flex-none z-30"
     >
-      <div class="max-w-7xl mx-auto flex items-center justify-between">
-        <div class="flex items-center gap-2">
+      <div class="max-w-7xl mx-auto flex items-center justify-between gap-2">
+        <div class="timetable-event-controls flex items-center gap-2">
           <span
             id="event-name-display"
-            class="max-w-[140px] truncate text-[10px] font-black"
+            class="truncate text-[10px] font-black"
             aria-label="表示中のイベント"
           ></span>
           <!-- 日付切り替えスイッチ -->
           <div
             id="day-switcher"
-            class="flex bg-white/20 rounded-md p-0.5 ml-1"
+            class="custom-scrollbar flex bg-white/20 rounded-md p-0.5"
           ></div>
         </div>
         <div
-          class="flex items-center gap-1.5"
+          class="timetable-header-actions flex items-center gap-1.5"
         >
           <div
             id="check-counter"
