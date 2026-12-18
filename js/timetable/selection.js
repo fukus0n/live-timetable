@@ -1,5 +1,27 @@
-import { formatTime, showToast, requestRender } from "./ui.js";
+import { $, formatTime, minutesToTime, showToast, requestRender } from "./ui.js";
 import { state, saveSetting, runSettingChange } from "./model.js";
+
+export function renderLegacySelectionNotice() {
+  const notice = $("legacy-selection-notice");
+  const pending = state.pendingLegacySelections;
+  notice.hidden = pending.size === 0;
+  if (notice.hidden) return;
+  notice.querySelector("summary").textContent =
+    `旧版の★を${pending.size}件保留中です。候補を確認して選び直してください。`;
+  const list = notice.querySelector("ul");
+  list.replaceChildren();
+  for (const [legacyId, ids] of pending) {
+    const acts = ids.map(id => state.actsById.get(id));
+    const { dayKey, stageId, groupId } = acts[0];
+    const { date } = state.eventDays.find(day => day.key === dayKey);
+    const stars = "★".repeat(state.unmatchedSelections.get(legacyId));
+    const times = acts.map(act => minutesToTime(act.originalStartMinute));
+    const item = document.createElement("li");
+    item.className = "py-1";
+    item.textContent = `${stars} ${date.day}日(${date.weekday}) ${state.stages[stageId].name} ${state.artists.get(groupId).name}（当初の開始時刻 ${times.join("、")}）`;
+    list.append(item);
+  }
+}
 
 export function toggleActSelect(actId, onSaved) {
   const act = state.actsById.get(actId);
