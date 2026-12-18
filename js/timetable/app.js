@@ -97,9 +97,19 @@ function bindControls() {
   document.addEventListener("schedulechange", renderCurrentView);
   document.addEventListener("timechange", () => {
     renderLegacySelectionNotice();
+    renderOutOfDayAdjustmentNotice();
     updateTimeAxis();
     renderCurrentView();
   });
+}
+
+function renderOutOfDayAdjustmentNotice() {
+  const notice = $("out-of-day-adjustment-notice");
+  const count = state.outOfDayAdjustmentCount;
+  notice.textContent = count
+    ? `当日の範囲を超える時刻変更が${count}枠あり、当初の時刻を表示しています。調整モードで枠を開くと、時刻の再指定や変更の解除ができます。`
+    : "";
+  notice.hidden = !count;
 }
 
 function updateTimeAxis() {
@@ -131,6 +141,7 @@ async function startTimetable() {
   try {
     await initData();
     renderLegacySelectionNotice();
+    renderOutOfDayAdjustmentNotice();
     bindControls();
     state.currentDay = state.eventDays[0].key;
     initDaySwitcher();

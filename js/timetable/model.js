@@ -21,6 +21,7 @@ export const state = {
   scheduleMode: "all",
   myScheduleStyle: "list",
   isScheduleAdjustMode: false,
+  outOfDayAdjustmentCount: 0,
   simulationMinutes: 600,
   isRealtimeMode: false,
 };
@@ -149,20 +150,27 @@ export function saveScheduleAdjustments() {
 export function rebuildSchedule() {
   let first = baseStartHour * 60;
   let last = baseEndHour * 60;
+  let outOfDayAdjustmentCount = 0;
   const byDay = Object.fromEntries(state.eventDays.map(day => [day.key, []]));
   state.actsById.clear();
   for (const slot of originalSlots) {
     const change = state.scheduleAdjustments.acts[slot.adjustmentKey] || {};
     const stage = getStageAdjustment(slot.dayKey, slot.stageId);
-    const start = slot.originalStartMinute + (Number(change.startOffset) || 0);
-    const end = slot.originalEndMinute + (Number(change.endOffset) || 0);
+    const adjustedStart = slot.originalStartMinute + (Number(change.startOffset) || 0);
+    const adjustedEnd = slot.originalEndMinute + (Number(change.endOffset) || 0);
+    const isTimeAdjustmentOutOfDay = adjustedStart < 0 || adjustedStart > 1439 ||
+      adjustedEnd < 0 || adjustedEnd > 1439;
+    const start = isTimeAdjustmentOutOfDay ? slot.originalStartMinute : adjustedStart;
+    const end = isTimeAdjustmentOutOfDay ? slot.originalEndMinute : adjustedEnd;
+    if (isTimeAdjustmentOutOfDay) outOfDayAdjustmentCount++;
     first = Math.min(first, start);
     last = Math.max(last, end);
     const act = {
       ...slot,
       sh: Math.floor(start / 60), sm: start % 60,
       eh: Math.floor(end / 60), em: end % 60,
-      isTimeAdjusted: Boolean(change.startOffset || change.endOffset),
+      isTimeAdjusted: !isTimeAdjustmentOutOfDay && Boolean(change.startOffset || change.endOffset),
+      isTimeAdjustmentOutOfDay,
       isCancelled: Boolean(stage.cancelled || change.cancelled),
       cancelledByStage: Boolean(stage.cancelled),
     };
@@ -176,6 +184,7 @@ export function rebuildSchedule() {
     act.endMin = (act.eh - state.startHour) * 60 + act.em;
   }
   state.schedulesByDay = byDay;
+  state.outOfDayAdjustmentCount = outOfDayAdjustmentCount;
 }
 
 function makeSlots(schedule, stageIds) {
