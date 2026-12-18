@@ -23,7 +23,8 @@ function saveSelection(act, level, onSaved) {
   if (next) selections.set(actId, next);
   else selections.delete(actId);
   try {
-    if (!saveSetting(state.selectionStorageKey, JSON.stringify(Object.fromEntries(selections)))) return;
+    const saved = Object.fromEntries([...state.unmatchedSelections, ...selections]);
+    if (!saveSetting(state.selectionStorageKey, JSON.stringify(saved))) return;
   } catch {
     showToast("★を保存できませんでした。端末の空き容量を確認してください。");
     return;
