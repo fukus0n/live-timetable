@@ -50,6 +50,9 @@ async function download(path) {
   return response;
 }
 
+// 照合中に2回切り替わり、同じキャッシュ名に戻る場合も区別する。
+let dataRevision = 0;
+
 // 一覧と全イベントの検証・保存が完了するまで、利用中のキャッシュは切り替えない。
 async function updateData(shell) {
   const previousName = await activeDataName(shell);
@@ -82,6 +85,7 @@ async function updateData(shell) {
     }
     for (const key of oldByKey.keys()) changed.add(key);
     await shell.put(ACTIVE_DATA, new Response(nextName));
+    dataRevision++;
   } catch (error) {
     await caches.delete(nextName);
     throw error;
@@ -176,8 +180,19 @@ self.addEventListener("fetch", event => {
   event.respondWith((async () => {
     const shell = await caches.open(SHELL);
     if (!isData) return await shell.match(target) || fetch(request);
-    const name = await activeDataName(shell);
-    const cached = name && await caches.match(target, { cacheName: name });
-    return cached || fetch(request);
+    // 旧名には削除に失敗した応答や作成途中の一覧もある。切替を検出したら一度だけ読み直す。
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const revision = dataRevision;
+      const name = await activeDataName(shell);
+      const cached = name && await caches.match(target, { cacheName: name });
+      if (await activeDataName(shell) !== name || revision !== dataRevision) continue;
+      if (cached) return cached;
+      if (target !== CATALOG) return fetch(request);
+      // 有効な一覧が欠落した場合だけ、古いHTTPキャッシュを避けて取得する。
+      const response = await fetch(request, { cache: "no-store" });
+      if (await activeDataName(shell) === name && revision === dataRevision) return response;
+    }
+    // 競合が続く場合は取込との重複を判定できない。
+    return Response.error();
   })());
 });

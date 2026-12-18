@@ -6640,6 +6640,235 @@ test("同キー保護はオフラインの有効カタログと別タブの収�
   assert.equal(await act.locator(".fa-star").count(), 2);
 });
 
+async function catalogSwitchPage(t, cacheControl = "public, max-age=600") {
+  const imported = importedRemovalFixture();
+  const first = rangeEvent("first");
+  const second = rangeEvent("second");
+  const added = rangeEvent(imported.original.event.key);
+  added.event.name = "後から収録されたイベント";
+  const overrides = rangeCatalog(first, second);
+  const { page, base } = await rangePage(t, overrides, "allow", {
+    "data/event-catalog.json": cacheControl,
+  });
+  await page.locator("#offline-storage-summary").filter({ hasText: "2/2 件のデータをオフライン保存済み" }).waitFor();
+  await imported.seed(page);
+  await imported.removeAll(page).waitFor();
+  const other = await page.context().newPage();
+  await other.goto(base + "?event=first");
+  await checkTimetable(other, first);
+  const serve = extra => {
+    const data = extra ? rangeCatalog(first, second, extra) : rangeCatalog(first, second);
+    for (const [path, body] of data) overrides.set(path, body);
+  };
+  const update = async (extra, oldRemains = false) => {
+    serve(extra);
+    const oldName = await activeCache(other);
+    await other.locator("#check-event-updates").click();
+    await other.locator("#event-update-result").filter({ hasText: /最新です|保存しました/ }).waitFor();
+    assert.notEqual(await activeCache(other), oldName);
+    assert.equal(await other.evaluate(name => caches.has(name), oldName), oldRemains);
+  };
+  return { page, base, first, added, imported, other, serve, update };
+}
+
+// Workerが有効名を読んだ後の1要求だけを、実際の照合の直前または直後で保留する。
+async function pauseDataMatch(page, path, afterMatch = false) {
+  const [worker] = page.context().serviceWorkers();
+  const name = await activeCache(page);
+  const pause = await worker.evaluateHandle(({ path, afterMatch }) => {
+    const match = caches.match.bind(caches);
+    let entered, release;
+    const started = new Promise(resolve => { entered = resolve; });
+    const resume = new Promise(resolve => { release = resolve; });
+    caches.match = async (target, options) => {
+      if (target !== new URL(path, self.registration.scope).href) return match(target, options);
+      delete caches.match;
+      const cached = afterMatch && await match(target, options);
+      entered(options.cacheName);
+      await resume;
+      return afterMatch ? cached : match(target, options);
+    };
+    return { started, release };
+  }, { path, afterMatch });
+  return async switchData => {
+    const pendingName = await pause.evaluate(({ started }) => Promise.race([
+      started, new Promise(resolve => setTimeout(() => resolve(null), 5000)),
+    ]));
+    assert.equal(pendingName, name);
+    await switchData();
+    await pause.evaluate(({ release }) => release());
+  };
+}
+
+for (const scenario of ["旧名の再利用", "旧世代の削除失敗", "同名への再切替", "再照合中の切替"]) {
+  for (const action of ["★変更", "明示削除"]) {
+    test(`世代切替中の${scenario}でも${action}を止め取込と設定を保持する`, { timeout: 30000 }, async t => {
+      const { page, added, imported, other, serve, update } = await catalogSwitchPage(t);
+      const editing = action === "★変更";
+      const act = page.locator("#stage-columns .cursor-pointer").first();
+      if (editing) {
+        await imported.card(page).getByRole("link").click();
+        await checkTimetable(page, imported.original);
+      }
+      const path = "data/event-catalog.json";
+      const oldName = await activeCache(page);
+      const again = scenario === "再照合中の切替";
+      const twice = scenario === "同名への再切替";
+      const duringMatch = await pauseDataMatch(page, path, twice);
+      if (editing) await act.click();
+      else await imported.confirm(page, true, true);
+      let held, duringRetry;
+      await duringMatch(async () => {
+        if (scenario === "旧世代の削除失敗") {
+          await page.context().serviceWorkers()[0].evaluate(oldName => {
+            const remove = caches.delete.bind(caches);
+            caches.delete = async name => {
+              if (name !== oldName) return remove(name);
+              delete caches.delete;
+              throw new Error("旧世代の削除に失敗");
+            };
+          }, oldName);
+          await update(added, true);
+        } else if (twice) {
+          await update();
+          await update(added);
+          assert.equal(await activeCache(page), oldName);
+        } else if (again) {
+          await update();
+          duringRetry = await pauseDataMatch(page, path);
+        } else {
+          await update(added);
+          serve();
+          let hold;
+          const pending = new Promise(resolve => { hold = resolve; });
+          await page.context().route("**/data/second.json", hold, { times: 1 });
+          await other.locator("#check-event-updates").click();
+          held = await pending;
+          const keys = name => page.evaluate(async name => {
+            const catalog = await caches.match("./data/event-catalog.json", { cacheName: name });
+            return (await catalog.json()).events.map(item => item.key);
+          }, name);
+          assert.deepEqual(await keys(oldName), ["first", "second"]);
+          assert.deepEqual(await keys(await activeCache(page)), ["first", "second", added.event.key]);
+        }
+      });
+      if (again) await duringRetry(async () => {
+        await update(added);
+        serve(); // 競合後にネットへ逃げると、収録との重複を見落とす。
+      });
+      if (editing) await page.locator("#alert-text").waitFor();
+      else await page.locator("#import-message").filter({ hasText: "削除" }).waitFor();
+      if (held) {
+        await held.fulfill({ status: 503 });
+        await other.locator("#event-update-result").filter({ hasText: "更新を確認できませんでした" }).waitFor();
+        assert.notEqual(await activeCache(page), oldName);
+        assert.equal(await page.evaluate(name => caches.has(name), oldName), false);
+      }
+      await imported.checkStorage(page, imported.originalRaw);
+      const message = page.locator(editing ? "#alert-text" : "#import-message");
+      assert.match(await message.textContent(), again ? /重複を確認できない/ : /重複して/);
+      if (editing) assert.equal(await act.locator(".fa-star").count(), 1);
+    });
+  }
+}
+
+for (const action of ["★変更", "明示削除"]) {
+  test(`世代切替中の${action}は旧HTTP一覧に戻らず同キーの収録を検出する`, async t => {
+    const { page, added, imported, update } = await catalogSwitchPage(t);
+    const editing = action === "★変更";
+    const act = page.locator("#stage-columns .cursor-pointer").first();
+    if (editing) {
+      await imported.card(page).getByRole("link").click();
+      await checkTimetable(page, imported.original);
+      assert.equal(await act.locator(".fa-star").count(), 1);
+    }
+    const duringMatch = await pauseDataMatch(page, "data/event-catalog.json");
+    if (editing) await act.click();
+    else await imported.confirm(page, true, true);
+    await duringMatch(() => update(added));
+    if (editing) {
+      await page.locator("#alert-text").waitFor();
+      assert.match(await page.locator("#alert-text").textContent(), /重複して/);
+      await imported.checkStorage(page, imported.originalRaw);
+      await update();
+      await act.click();
+      await act.locator(".fa-star").nth(1).waitFor();
+      await page.reload();
+      await checkTimetable(page, imported.original);
+      assert.equal(await act.locator(".fa-star").count(), 2);
+    } else {
+      const message = page.locator("#import-message");
+      await message.filter({ hasText: /削除/ }).waitFor();
+      assert.match(await message.textContent(), /削除を中止.*重複して/);
+      await imported.checkStorage(page, imported.originalRaw);
+      await imported.card(page).getByRole("link").click();
+      await checkTimetable(page, added);
+      assert.match(await page.locator("#setting-notice").innerText(), collisionNotice);
+    }
+  });
+}
+
+for (const path of ["data/event-catalog.json", "data/first.json"]) {
+  test(`世代切替中の${path}照合は通信断後も収録を起動し★を復元する`, async t => {
+    const { page, base, first, update } = await catalogSwitchPage(t, "no-store");
+    await page.evaluate(id => localStorage.gg_fes_acts_first = JSON.stringify({ [id]: 1 }), selectionC);
+    const duringMatch = await pauseDataMatch(page, path);
+    await page.goto(base + "?event=first", { waitUntil: "commit" });
+    await duringMatch(async () => {
+      await update();
+      await page.context().setOffline(true);
+    });
+    await checkTimetable(page, first);
+    assert.equal(await page.locator("#stage-columns .cursor-pointer").first().locator(".fa-star").count(), 1);
+  });
+}
+
+test("有効カタログ欠落時の通信中に世代が替われば保存済みの同キーを検出する", { timeout: 30000 }, async t => {
+  const { page, added, imported, update } = await catalogSwitchPage(t);
+  assert.ok(await page.evaluate(async name => (await caches.open(name)).delete("./data/event-catalog.json"),
+    await activeCache(page)));
+  let hold;
+  const pending = new Promise(resolve => { hold = resolve; });
+  await page.context().route("**/data/event-catalog.json", hold, { times: 1 });
+  await imported.confirm(page, true, true);
+  const route = await pending;
+  const response = await route.fetch();
+  await update(added);
+  await route.fulfill({ response });
+  const message = page.locator("#import-message");
+  await message.filter({ hasText: "削除" }).waitFor();
+  assert.match(await message.textContent(), /削除を中止.*重複して/);
+  await imported.checkStorage(page, imported.originalRaw);
+});
+
+for (const offline of [false, true]) {
+  test(`有効カタログ欠落時は旧HTTP一覧を使わず${offline ? "判定不能で保護する" : "配信中の同キーを検出する"}`, async t => {
+    const { page, base, added, imported, update } = await catalogSwitchPage(t);
+    const editor = await page.context().newPage();
+    const url = new URL(await imported.card(page).getByRole("link").getAttribute("href"), base);
+    await editor.goto(url.href);
+    await checkTimetable(editor, imported.original);
+    await update(added);
+    assert.ok(await page.evaluate(async name => (await caches.open(name)).delete("./data/event-catalog.json"),
+      await activeCache(page)));
+    await page.context().setOffline(offline);
+    const reason = offline ? /重複を確認できない/ : /重複して/;
+    const act = editor.locator("#stage-columns .cursor-pointer").first();
+    await act.click();
+    await editor.locator("#alert-text").waitFor();
+    assert.match(await editor.locator("#alert-text").textContent(), reason);
+    await imported.checkStorage(page, imported.originalRaw);
+    await imported.confirm(page, true, true);
+    const message = page.locator("#import-message");
+    await message.filter({ hasText: "削除" }).waitFor();
+    assert.match(await message.textContent(), reason);
+    await editor.reload();
+    await checkTimetable(editor, offline ? imported.original : added);
+    assert.equal(await act.locator(".fa-star").count(), 1);
+    await imported.checkStorage(page, imported.originalRaw);
+  });
+}
+
 test("同キー保護中は未作成の4設定を追加せず、ステージの解除を取り消しても変更しない", async t => {
   const data = rangeEvent("conflict");
   const { page, base } = await rangePage(t, rangeCatalog(data));
