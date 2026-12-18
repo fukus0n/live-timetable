@@ -94,8 +94,19 @@ async function updateData(shell) {
   return [...changed];
 }
 
-async function inspectCache(shell) {
+async function compareEvent(data, events, displayed) {
+  if (typeof displayed.item !== "string" || typeof displayed.body !== "string") return;
+  const item = events.find(item => item.key === displayed.key);
+  if (!item) return "missing";
+  const response = await data.match(url(item.dataUrl));
+  if (!response) return;
+  const body = await response.text();
+  return JSON.stringify(item) === displayed.item && body === displayed.body ? "same" : "changed";
+}
+
+async function inspectCache(shell, displayedEvent) {
   const files = new Set((await shell.keys()).map(request => request.url));
+  const revision = dataRevision;
   const dataName = await activeDataName(shell);
   const data = dataName && await caches.open(dataName);
   const catalog = await data?.match(CATALOG);
@@ -103,10 +114,16 @@ async function inspectCache(shell) {
   const urls = new Set(data ? (await data.keys()).map(request => request.url) : []);
   const cachedEventKeys = events.filter(item => urls.has(url(item.dataUrl))).map(item => item.key);
   const shellReady = Boolean(catalog) && SHELL_FILES.every(path => files.has(path));
+  let eventComparison;
+  if (catalog && displayedEvent) {
+    eventComparison = await compareEvent(data, events, displayedEvent);
+    if (await activeDataName(shell) !== dataName || revision !== dataRevision) eventComparison = undefined;
+  }
   return {
     shellReady,
     allFilesReady: shellReady && events.length === cachedEventKeys.length,
     cachedEventKeys,
+    eventComparison,
     lastCheckedAt: new Date().toISOString(),
   };
 }
@@ -161,7 +178,8 @@ self.addEventListener("message", event => {
       updating ??= refresh(shell).finally(() => { updating = null; });
       result = await updating;
     }
-    port.postMessage({ ...await inspectCache(shell), ...result });
+    const displayedEvent = result.networkCheckSucceeded ? event.data.displayedEvent : null;
+    port.postMessage({ ...await inspectCache(shell, displayedEvent), ...result });
   })().catch(error => {
     console.warn(error);
     port.postMessage(null);
