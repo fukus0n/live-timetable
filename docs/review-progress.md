@@ -6,12 +6,12 @@
 
 複数工程を続けて進める場合は[統括チャットの開始・再開手順](review-coordinator.md)を使います。統括が担当ごとの完了報告と成果物を確認し、この表と統括メモを更新します。
 
-- 次の作業　07 `timeline-clock` の④修正。[T-001](reviews/timeline-clock/tickets/T-001.md) から開始。F-004は現状維持、F-005は11へ
+- 次の作業　07の4件をmainへ反映
 - 承認範囲　調査14終了まで、既存仕様で確認できた不具合の局所修正と回帰テストを進める。2026-12-17に同キー衝突・取込削除、旧★・未照合値・旧調整の一括解除、複数タブ競合の方針を承認。[合意した保存方針](reviews/local-storage/03-ticket-list.md#合意した保存方針)。2026-12-18に[07 F-004・005](reviews/timeline-clock/02-findings.md)の方針を決定。リストから表への切替は自動移動を追加しない。調査11で保存原文を保持し当日外になる調整だけ表示計算から除外して案内する。当日内の前倒しは有効。
 - 未回答事項　破損原文の自動修復、旧調整の自動継承など、今回の合意に含まれない変更の扱い。必要になった時点で確認する
-- 直近の検証　07②でNOW線の画面外残留、解除後のスクロールと軸変更直後のずれを実測
+- 直近の検証　07⑤で全114件と対象24件合格。版31から32への導入失敗と再試行、9キー原文・表示を確認
 - `develop` と `main` の修正コミット　調査01は両ブランチ共通で [T-002](reviews/data-validation/tickets/T-002.md) が `041b598`、[T-001](reviews/data-validation/tickets/T-001.md) が `762d92d`。調査02の [T-001](reviews/app-model/tickets/T-001.md) は `8bffdb3` / `d527aa1`。調査03は[修正8件の対応表](reviews/local-storage/04-final-review.md#修正コミット)を参照。版28のコミットは `88eec86` / `fdb518f`。調査04は[修正6件の対応表](reviews/event-library/04-final-review.md#修正コミット)を参照。版29は `f330bd2` / `37c68b5`。調査05は[修正4件の対応表](reviews/navigation-filter/04-final-review.md#修正コミット)を参照。版30は `6568295` / `936fd7a`。調査06は[修正4件の対応表](reviews/timeline-grid/04-final-review.md#修正コミット)を参照。版31は `baf26a5` / `96b59a7`
-- 作業中の担当　07 `tt-developer`（GPT-6.2 Sol / High）
+- 作業中の担当　統括
 
 ## 1工程ずつ実行する場合
 
@@ -27,7 +27,7 @@
 | 04 | イベント一覧・取込・管理・書き出し | `event-library` | A-01、A-02、A-03、A-04 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/event-library/01-investigation.md)、`tt-analyst` [②分析](reviews/event-library/02-findings.md)、`tt-planner` [③チケット一覧](reviews/event-library/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/event-library/04-final-review.md)。6件を両ブランチへ反映済み |
 | 05 | 画面遷移・日付切替・エリア絞り込み | `navigation-filter` | C-01、C-03 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/navigation-filter/01-investigation.md)、`tt-analyst` [②分析](reviews/navigation-filter/02-findings.md)、`tt-planner` [③チケット一覧](reviews/navigation-filter/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/navigation-filter/04-final-review.md)。4件合格、両ブランチに反映済み |
 | 06 | 全体タイムテーブル描画 | `timeline-grid` | C-02 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/timeline-grid/01-investigation.md)、`tt-analyst` [②分析](reviews/timeline-grid/02-findings.md)、`tt-planner` [③チケット一覧](reviews/timeline-grid/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/timeline-grid/04-final-review.md)。4件合格、両ブランチに反映済み |
-| 07 | 現在時刻・時刻シミュレーション | `timeline-clock` | C-04 | 済 | 済 | 済 | 進 0/4 | 未 | `tt-investigator` [①調査](reviews/timeline-clock/01-investigation.md)、`tt-analyst` [②分析](reviews/timeline-clock/02-findings.md)、`tt-planner` [③チケット一覧](reviews/timeline-clock/03-ticket-list.md)。[T-001](reviews/timeline-clock/tickets/T-001.md) から開始。F-004は現状維持、F-005は11へ |
+| 07 | 現在時刻・時刻シミュレーション | `timeline-clock` | C-04 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/timeline-clock/01-investigation.md)、`tt-analyst` [②分析](reviews/timeline-clock/02-findings.md)、`tt-planner` [③チケット一覧](reviews/timeline-clock/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/timeline-clock/04-final-review.md)。4件合格、developに反映済み |
 | 08 | 出演枠の★選択・保存・復元 | `selection` | D-01 | 未 | 未 | 未 | 未 | 未 | [03で合意](reviews/local-storage/03-ticket-list.md#合意した保存方針)。旧★の再選択案内と未照合の★の保持（app-model/F-003・F-004） |
 | 09 | マイタイテのリスト・表表示 | `my-schedule` | D-02、D-03 | 未 | 未 | 未 | 未 | 未 | — |
 | 10 | 出演者一覧・検索・詳細 | `artists` | E-01、E-02 | 未 | 未 | 未 | 未 | 未 | — |
