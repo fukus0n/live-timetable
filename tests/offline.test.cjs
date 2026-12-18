@@ -997,6 +997,134 @@ async function checkGridWidths(page, my = false) {
   return { columns, grid, viewport };
 }
 
+async function checkClockScroll(t, page, { lineTop, move, my = false, edge, horizontal = false }) {
+  const [scrollId, lineId] = my
+    ? ["my-grid-scroll-container", "my-current-time-line"]
+    : ["timeline-scroll-container", "current-time-line"];
+  const scroll = page.locator("#" + scrollId);
+  await scroll.evaluate((el, lineId) => {
+    window.clockScrollRequest = null;
+    const original = el.scrollTo;
+    el.scrollTo = function (options) {
+      const max = this.scrollHeight - this.clientHeight;
+      const browserTarget = Math.round(Math.min(max, Math.max(0, options.top)));
+      window.clockScrollRequest = {
+        requested: options.top,
+        behavior: options.behavior,
+        animatedLineTop: document.getElementById(lineId).offsetTop,
+        height: this.clientHeight,
+        max,
+        left: this.scrollLeft,
+        settled: this.scrollTop === browserTarget,
+      };
+      if (!window.clockScrollRequest.settled) {
+        this.addEventListener("scrollend", () => { window.clockScrollRequest.settled = true; }, { once: true });
+      }
+      delete this.scrollTo;
+      original.call(this, options);
+    };
+  }, lineId);
+  await move();
+  const { requested, behavior, animatedLineTop, height, max, left } =
+    await (await page.waitForFunction(() => window.clockScrollRequest)).jsonValue();
+  const expected = Math.min(max, Math.max(0, lineTop - height / 2));
+  const browserTarget = Math.min(max, Math.max(0, requested));
+  // Blink can round both the rendered line and the settled scroll position to whole CSS pixels.
+  await page.waitForFunction(({ scrollId, lineId, lineTop, browserTarget }) =>
+    window.clockScrollRequest.settled &&
+    Math.abs(document.getElementById(lineId).offsetTop - lineTop) <= 1 &&
+    Math.abs(document.getElementById(scrollId).scrollTop - browserTarget) <= 1,
+  { scrollId, lineId, lineTop, browserTarget });
+  const { top, left: actualLeft } = await scroll.evaluate(el => ({ top: el.scrollTop, left: el.scrollLeft }));
+  t.diagnostic(`線の途中 ${animatedLineTop} / 確定 ${lineTop}、表示高 ${height}、縦目標 ${expected} / 要求 ${requested} / 移動後 ${top}px`);
+  assert.ok(height > 0 && max > 0, "表示中でスクロール可能な表");
+  if (edge === "start") assert.equal(expected, 0);
+  if (edge === "end") assert.equal(expected, max);
+  if (horizontal) assert.ok(left > 0, "横に移動した状態から同期");
+  assert.equal(actualLeft, left);
+  assert.equal(behavior, "smooth");
+  assert.ok(Math.abs(requested - expected) < 0.01, `要求座標 ${requested}px、期待値 ${expected}px`);
+  assert.ok(Math.abs(top - expected) <= 1, `移動後 ${top}px、期待値 ${expected}px`);
+}
+
+test("同期スクロールは両表のNOW線の確定位置を使う", async t => {
+  const allDay = rangeEvent("clock-all-day", { start: "00:00", end: "23:59" });
+  for (const key of ["second", "third", "fourth"]) {
+    allDay.stages.push({ key, name: key, category: "live" });
+  }
+  const daytime = rangeEvent("clock-daytime", { start: "10:00", end: "22:00" });
+  const base = await startServer(t, rangeCatalog(allDay, daytime));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    serviceWorkers: "block", timezoneId: "Asia/Tokyo", viewport: { width: 390, height: 480 },
+  });
+  page.setDefaultTimeout(10000);
+  const slider = page.locator("#time-slider");
+  const realtime = page.locator("#realtime-btn");
+  const allScroll = page.locator("#timeline-scroll-container");
+  const setTime = time => page.clock.setFixedTime(new Date(`2026-01-01T${time}:00+09:00`));
+  const open = async (data, min, max) => {
+    await page.goto(base + "?event=" + data.event.key);
+    await checkTimetable(page, data, min, max);
+  };
+  const settleLine = lineTop => page.waitForFunction(lineTop =>
+    Math.abs(document.getElementById("current-time-line").offsetTop - lineTop) <= 1, lineTop);
+
+  await t.test("全日イベントで00:00から21:00へ移動", async t => {
+    await open(allDay, 0, 1439);
+    await slider.press("Home");
+    await settleLine(22);
+    await setTime("21:00");
+    await allScroll.evaluate(el => el.scrollTo({ left: 60, behavior: "instant" }));
+    await checkClockScroll(t, page, { lineTop: 3046, move: () => realtime.click(), horizontal: true });
+  });
+
+  await t.test("00:00と23:59ではスクロールの両端に収める", async t => {
+    await open(allDay, 0, 1439);
+    await slider.press("End");
+    assert.equal(await slider.inputValue(), "1439");
+    await settleLine(3475.6);
+    await setTime("23:59");
+    await checkClockScroll(t, page, { lineTop: 3475.6, move: () => realtime.click(), edge: "end" });
+    await realtime.click();
+    await slider.press("Home");
+    await settleLine(22);
+    await setTime("00:00");
+    await checkClockScroll(t, page, { lineTop: 22, move: () => realtime.click(), edge: "start" });
+  });
+
+  await t.test("20:30から11:50へ逆方向に移動し、同時刻で再同期", async t => {
+    await open(daytime, 600, 1320);
+    await setTime("20:30");
+    await realtime.click();
+    await settleLine(1534);
+    await slider.press("ArrowLeft");
+    assert.equal(await slider.inputValue(), "1229");
+    assert.equal(await page.locator("#realtime-btn-text").textContent(), "現在時刻");
+    await slider.press("ArrowRight");
+    await settleLine(1534);
+    await setTime("11:50");
+    await checkClockScroll(t, page, { lineTop: 286, move: () => realtime.click() });
+    await realtime.click();
+    await allScroll.evaluate(el => el.scrollTo({ top: 0, behavior: "instant" }));
+    await checkClockScroll(t, page, { lineTop: 286, move: () => realtime.click() });
+  });
+
+  await t.test("同期中のタブ復帰ではマイタイテ表の原点を使う", async t => {
+    await open(daytime, 600, 1320);
+    await page.locator("#stage-columns .cursor-pointer").first().click();
+    await setTime("17:35");
+    await realtime.click();
+    await settleLine(1114);
+    await page.locator("#schedule-mode-my").click();
+    await page.locator("#my-style-grid-btn").click();
+    await checkGridWidths(page, true);
+    await page.locator("#tab-list").click();
+    await checkClockScroll(t, page, { lineTop: 1092, move: () => page.locator("#tab-schedule").click(), my: true });
+  });
+});
+
 test("収録GGFの9件重複は各出演者を判別して選べ、スクロール後も見出しと時間軸が固定される", async t => {
   const base = await startServer(t, new Map());
   const browser = await chromium.launch();

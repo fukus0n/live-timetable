@@ -76,21 +76,23 @@ function syncWithRealTime() {
   display.className = `font-outfit font-black px-1.5 py-0.5 rounded shrink-0 min-w-[34px] text-center text-[10px] ${isOut ? "bg-slate-100 text-slate-400" : "bg-purple-50 text-purple-600"}`;
 }
 
-export function scrollToCurrentTime() {
-  const c = $("timeline-scroll-container"),
-    l = $("current-time-line");
-  if (c && l)
-    c.scrollTo({
-      top: l.offsetTop - c.clientHeight / 2,
-      behavior: "smooth",
-    });
+function scrollToTimeLine(container, line) {
+  if (!container || !line) return;
+
+  const height = container.clientHeight;
+  const maxScrollTop = container.scrollHeight - height;
+  // CSS遷移の途中でも、線に設定した確定位置を使う。
+  const target = Number.parseFloat(line.style.top) - height / 2;
+  container.scrollTo({
+    top: Math.max(0, Math.min(maxScrollTop, target)),
+    behavior: "smooth",
+  });
 }
+
+export function scrollToCurrentTime() {
+  scrollToTimeLine($("timeline-scroll-container"), $("current-time-line"));
+}
+
 export function scrollToMyGridCurrentTime() {
-  const c = $("my-grid-scroll-container"),
-    l = $("my-current-time-line");
-  if (c && l)
-    c.scrollTo({
-      top: l.offsetTop - c.clientHeight / 2,
-      behavior: "smooth",
-    });
+  scrollToTimeLine($("my-grid-scroll-container"), $("my-current-time-line"));
 }
