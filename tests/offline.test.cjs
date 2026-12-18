@@ -480,7 +480,11 @@ test("収録の更新とオフライン再読込を往復しても未照合の�
   };
   await update(selectionEvent("開始変更"));
   assert.equal(await page.locator("#check-counter").textContent(), "選択中: 0枠");
-  await page.locator("#stage-columns .cursor-pointer").last().click();
+  const card = page.locator("#stage-columns .cursor-pointer").last();
+  await card.scrollIntoViewIfNeeded();
+  // スクロール通知が押下中に届くと押下が取り消されるため、先に描画を待つ。
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await card.click();
   assert.deepEqual(await savedSelections(page), { [selectionA]: 1, [selectionC]: 1 });
   await update(original);
   assert.equal(await page.locator("#check-counter").textContent(), "選択中: 2枠");
