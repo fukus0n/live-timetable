@@ -4165,6 +4165,150 @@ test("手入力と予定メモのIDが一致していても種類ごとに追加
   assert.deepEqual(await stored(), expected);
 });
 
+for (const [kind, { tab, cards, add }] of Object.entries(personalViews)) {
+  test(`低い画面で共通フォームをホイールとクリックで操作できる (${kind})`, async t => {
+    const entries = Object.keys(personalViews).map(key => [
+      personalEntry("keep", `${key}の残す予定`, "10:00", "10:25"),
+    ]);
+    const { page, originals, ready, stored } = await personalPage(t, entries);
+    const index = Object.keys(personalViews).indexOf(kind);
+    const otherIndex = 1 - index;
+    const tabButton = page.locator(tab);
+    const addButton = page.getByRole("button", { name: add, exact: true });
+    const card = name => page.locator(cards).getByRole("button").filter({ hasText: name });
+    const modal = page.locator("#manual-entry-modal");
+    const form = modal.locator("form");
+    const nameInput = form.locator("#manual-entry-name");
+    const noteInput = form.locator("#manual-entry-note");
+    const button = name => form.getByRole("button", { name, exact: true });
+    const checkFocus = async opener => {
+      await modal.waitFor({ state: "hidden" });
+      assert.equal(await opener.evaluate(el => el === document.activeElement), true);
+    };
+    const openDraft = async (opener, name, height = 256) => {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await tabButton.click();
+      await opener.click();
+      await nameInput.fill(name);
+      await noteInput.fill("入力中の本文");
+      const tall = await form.boundingBox();
+      assert.ok(tall.y >= 0 && tall.y + tall.height <= 844);
+      assert.equal(await form.evaluate(el => el.scrollHeight - el.clientHeight), 0);
+      await page.setViewportSize({ width: 568, height });
+      const low = await form.boundingBox();
+      assert.ok(low.y > 0 && low.y + low.height < height,
+        `フォームは余白を含めて表示領域に収まる: ${JSON.stringify(low)}`);
+    };
+    const wheel = async direction => {
+      const { x, y, width, height } = await form.boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await page.mouse.wheel(0, direction * 600);
+      await page.waitForFunction(direction => {
+        const el = document.getElementById("manual-entry-form");
+        return direction > 0
+          ? el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 1
+          : el.scrollTop === 0;
+      }, direction);
+    };
+    const clickVisible = async name => {
+      const target = button(name);
+      const { x, y, width, height } = await target.boundingBox();
+      const bounds = await form.boundingBox();
+      assert.ok(y >= bounds.y && y + height <= bounds.y + bounds.height, name);
+      const point = { x: x + width / 2, y: y + height / 2 };
+      assert.equal(await target.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), point),
+        true, name);
+      await page.mouse.click(point.x, point.y);
+    };
+
+    await openDraft(addButton, "閉じて破棄");
+    assert.equal(await page.locator("main").evaluate(el => el.inert), true);
+    await tabButton.focus();
+    assert.equal(await tabButton.evaluate(el => el === document.activeElement), false);
+    await wheel(1);
+    await wheel(-1);
+    await clickVisible("閉じる");
+    await checkFocus(addButton);
+    assert.deepEqual(await stored(), originals);
+
+    await openDraft(addButton, "低画面で追加");
+    await wheel(1);
+    await clickVisible("保存");
+    await modal.waitFor({ state: "hidden" });
+    const added = card("低画面で追加");
+    await added.waitFor();
+    const afterAdd = await stored();
+    const [kept, created, ...extra] = JSON.parse(afterAdd[index]);
+    assert.deepEqual(kept, entries[index][0]);
+    assert.equal(created.name, "低画面で追加");
+    assert.equal(created.note, "入力中の本文");
+    assert.deepEqual(extra, []);
+    assert.equal(afterAdd[otherIndex], originals[otherIndex]);
+    await page.reload();
+    await ready();
+    await tabButton.click();
+    await added.waitFor();
+    assert.deepEqual(await stored(), afterAdd);
+
+    await openDraft(added, "キャンセルで破棄");
+    await wheel(1);
+    await clickVisible("キャンセル");
+    await checkFocus(added);
+    assert.deepEqual(await stored(), afterAdd);
+
+    await openDraft(added, "編集を閉じて破棄");
+    await wheel(1);
+    await wheel(-1);
+    await clickVisible("閉じる");
+    await checkFocus(added);
+    assert.deepEqual(await stored(), afterAdd);
+
+    await openDraft(added, "背景クリックで破棄", 320);
+    await page.mouse.click(5, 5);
+    await checkFocus(added);
+    assert.equal(await page.locator("main").evaluate(el => el.inert), false);
+    assert.deepEqual(await stored(), afterAdd);
+
+    await openDraft(added, "低画面で改名");
+    await wheel(1);
+    await clickVisible("保存");
+    await checkFocus(tabButton);
+    const renamed = card("低画面で改名");
+    await renamed.waitFor();
+    const afterRename = [...afterAdd];
+    afterRename[index] = JSON.stringify([kept, { ...created, name: "低画面で改名" }]);
+    assert.deepEqual(await stored(), afterRename);
+    await page.reload();
+    await ready();
+    await tabButton.click();
+    await renamed.waitFor();
+    assert.deepEqual(await stored(), afterRename);
+
+    await openDraft(renamed, "削除確認中の下書き");
+    await wheel(1);
+    for (const accept of [false, true]) {
+      const confirmation = page.waitForEvent("dialog").then(async dialog => {
+        const message = dialog.message();
+        await (accept ? dialog.accept() : dialog.dismiss());
+        assert.equal(message, "この予定を削除しますか？");
+      });
+      await Promise.all([confirmation, clickVisible("削除")]);
+      if (!accept) {
+        assert.equal(await modal.isVisible(), true);
+        assert.equal(await nameInput.inputValue(), "削除確認中の下書き");
+        assert.equal(await noteInput.inputValue(), "入力中の本文");
+        assert.deepEqual(await stored(), afterRename);
+      }
+    }
+    await checkFocus(tabButton);
+    assert.equal(await renamed.count(), 0);
+    await card(kept.name).waitFor();
+    const afterDelete = [...originals];
+    afterDelete[index] = JSON.stringify([kept]);
+    assert.deepEqual(await stored(), afterDelete);
+  });
+}
+
 test("予定メモの編集開始後に保存先でIDが重複した場合も更新と削除を中断する", async t => {
   const entry = personalEntry("one", "編集中", "10:00", "10:25");
   const { page, keys, originals, stored } = await personalPage(t, [[], [entry]]);
