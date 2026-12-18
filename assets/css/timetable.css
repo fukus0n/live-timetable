@@ -32,6 +32,7 @@ body {
 }
 
 .timetable-control-row {
+  flex: none;
   flex-wrap: wrap;
 }
 
@@ -41,6 +42,11 @@ body {
 
 .filter-transition {
   transition: max-height 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* エリアを展開しても、表の見出しと行を表示できる高さを残す。 */
+.timetable-grid-panel {
+  flex: 1 0 min(5rem, 50%);
 }
 
 /* スクロール時のL字固定 ＆ 重ね順の厳密制御 (透け防止の背景色を追加) */

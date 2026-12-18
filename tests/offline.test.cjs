@@ -1184,6 +1184,187 @@ test("狭幅のエリア矢印・現在時刻・スライダーをそれぞれ�
   }
 });
 
+test("低い横画面でエリアの末尾をタッチ操作して全体表を確認できる", async t => {
+  const base = await startServer(t, new Map());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const portrait = { width: 390, height: 844 };
+  const landscape = { width: 640, height: 320 };
+  const tallerLandscape = { width: 667, height: 375 };
+
+  const openPage = async (t, serviceWorkers) => {
+    const page = await browser.newPage({ viewport: portrait, isMobile: true, hasTouch: true, serviceWorkers });
+    t.after(() => page.close());
+    page.setDefaultTimeout(10000);
+    return page;
+  };
+
+  const controls = async page => {
+    const area = page.locator("#filter-toggle");
+    const panel = page.locator("#filter-content");
+    const filters = page.locator("#filter-categories-container");
+    const table = page.locator("#timeline-scroll-container");
+    const columns = page.locator("#stage-columns .stage-header-sticky");
+    const session = await page.context().newCDPSession(page);
+    const tap = async control => {
+      const { x, y, width, height } = await control.boundingBox();
+      const point = [x + width / 2, y + height / 2];
+      assert.equal(await control.evaluate((el, point) => el.contains(document.elementFromPoint(...point)), point),
+        true, `座標で操作可能: ${await control.textContent()}`);
+      await page.touchscreen.tap(...point);
+    };
+    const toggle = async open => {
+      await tap(area);
+      await panel.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+      assert.equal(await area.getAttribute("aria-expanded"), String(open));
+      assert.equal(await panel.evaluate(el => el.inert), !open);
+    };
+    const checkTable = async () => {
+      const { height, y } = await table.boundingBox();
+      const header = await columns.first().boundingBox();
+      assert.ok(height >= header.height + 24, `見出しと行の高さが必要: ${height}px`);
+      assert.ok(header.y >= y && y + height <= page.viewportSize().height);
+      await table.evaluate(el => el.scrollTo({ top: 120, behavior: "instant" }));
+      const stickyHeader = await columns.first().boundingBox();
+      assert.equal(stickyHeader.y, y);
+      assert.ok(await table.evaluate(el => el.scrollTop > 0));
+      assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), [0, 0]);
+    };
+    const reach = async control => {
+      const box = await filters.boundingBox();
+      const scroll = await filters.evaluate(el => ({ visible: el.clientHeight, content: el.scrollHeight }));
+      assert.ok(scroll.visible > 0 && scroll.content > scroll.visible,
+        `エリア内にスクロールできる高さが必要: ${JSON.stringify(scroll)}`);
+      const visible = async () => {
+        const target = await control.boundingBox();
+        return target.y >= box.y && target.y + target.height <= box.y + box.height + 1;
+      };
+      for (let swipe = 0; swipe < 12 && !(await visible()); swipe++) {
+        const target = await control.boundingBox();
+        const direction = target.y < box.y ? 1 : -1;
+        const x = box.x + box.width / 2;
+        const y = direction > 0 ? box.y + 8 : box.y + box.height - 8;
+        const centerDistance = Math.abs(target.y + target.height / 2 - (box.y + box.height / 2));
+        const distance = Math.min(60, Math.max(20, centerDistance + 8));
+        const touch = (type, at) => session.send("Input.dispatchTouchEvent", {
+          type, touchPoints: at === undefined ? [] : [{ x, y: at }],
+        });
+        await touch("touchStart", y);
+        await touch("touchMove", y + direction * 12);
+        await touch("touchMove", y + direction * distance);
+        // 指を止めてから離し、慣性スクロールを止めるタップと区別する。
+        await new Promise(resolve => setTimeout(resolve, 180));
+        await touch("touchEnd");
+      }
+      const top = await filters.evaluate(el => el.scrollTop);
+      assert.ok(await visible(), `タッチスクロールで末尾のボタンに届く: ${JSON.stringify({
+        box, scroll, top, target: await control.boundingBox(),
+      })}`);
+      assert.ok(top > 0);
+      assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), [0, 0]);
+    };
+    const selection = async () => ({
+      columns: await columns.allTextContents(),
+      count: await page.locator("#filter-summary-count").textContent(),
+    });
+    return { tap, toggle, checkTable, reach, selection, table, panel };
+  };
+
+  await t.test("TIF 2016の縦横往復とオフライン再読込", async t => {
+    const page = await openPage(t, "allow");
+    await page.goto(base + "index.html?event=tif-2016");
+    await page.locator("#data-load-error").waitFor({ state: "hidden" });
+    await page.locator("#offline-event-cache-text").filter({ hasText: "オフライン保存済み" }).waitFor();
+    const { toggle, tap, checkTable, reach, selection, table } = await controls(page);
+    const manual = page.locator("#manual-stage-filters button");
+    const timeState = async () => ({
+      mode: await page.locator("#realtime-btn-text").textContent(),
+      slider: await page.locator("#time-slider").inputValue(),
+      time: await page.locator("#simulation-time-display").textContent(),
+    });
+    const initial = await selection();
+    const withoutManual = {
+      columns: initial.columns.slice(0, -1),
+      count: `(${initial.columns.length - 1}/${initial.columns.length} エリア選択中)`,
+    };
+    assert.match(initial.columns.at(-1), /手入力/);
+    const checkLandscape = async (expected, before) => {
+      await checkTable();
+      const tableTop = await table.evaluate(el => el.scrollTop);
+      await reach(manual);
+      assert.equal(await table.evaluate(el => el.scrollTop), tableTop);
+      await tap(manual);
+      assert.deepEqual(await selection(), expected);
+      assert.deepEqual(await timeState(), before);
+      await checkTable();
+    };
+
+    await toggle(true);
+    for (const [size, expected] of [[landscape, withoutManual], [tallerLandscape, initial]]) {
+      await page.setViewportSize(size);
+      await checkLandscape(expected, await timeState());
+      await page.setViewportSize(portrait);
+      await checkTable();
+    }
+    await page.setViewportSize(landscape);
+    await page.context().setOffline(true);
+    await page.reload();
+    await page.locator("#data-load-error").waitFor({ state: "hidden" });
+    assert.equal(await page.locator("#event-name-display").textContent(), "TIF 2016");
+    await toggle(true);
+    await checkLandscape(withoutManual, await timeState());
+  });
+
+  await t.test("多数の取込エリアの個別・分類選択と閉じたときのTab", async t => {
+    const page = await openPage(t, "block");
+    const data = rangeEvent("landscape-many-stages", customRange);
+    for (const [category, count] of [["live", 24], ["ennichi", 8]]) {
+      for (let index = 1; index <= count; index++) {
+        data.stages.push({ key: `${category}-${index}`, name: `${category} エリア ${index}`, category });
+      }
+    }
+    await page.goto(base + "events.html");
+    await importEvent(page, data);
+    await page.locator("#imported-events a").click();
+    await checkTimetable(page, data, 540, 1260);
+    const { panel, toggle, tap, reach, selection, checkTable } = await controls(page);
+    const last = panel.locator("#ennichi-stage-filters button").last();
+    const category = enabled => panel.locator(`[data-category=ennichi][data-enable="${enabled}"]`);
+    const initial = await selection();
+    assert.equal(initial.columns.length, data.stages.length + 1 - 8);
+    const count = visible => `(${visible}/${data.stages.length + 1} エリア選択中)`;
+    await page.setViewportSize(tallerLandscape);
+    await toggle(true);
+    await reach(last);
+    await tap(last);
+    const withLast = await selection();
+    assert.equal(withLast.columns.length, initial.columns.length + 1);
+    assert.match(withLast.columns.at(-2), /ennichi エリア 8$/);
+    assert.equal(withLast.count, count(initial.columns.length + 1));
+    await checkTable();
+    await toggle(false);
+    const slider = page.locator("#time-slider");
+    await slider.focus();
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), "+追加");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await slider.evaluate(el => el === document.activeElement), true);
+    assert.deepEqual(await selection(), withLast);
+    await toggle(true);
+    await page.setViewportSize(landscape);
+    await reach(category(false));
+    await tap(category(false));
+    assert.deepEqual(await selection(), initial);
+    await reach(category(true));
+    await tap(category(true));
+    const all = await selection();
+    assert.equal(all.columns.length, data.stages.length + 1);
+    assert.equal(all.columns.filter(name => name.includes("ennichi エリア")).length, 8);
+    assert.equal(all.count, count(all.columns.length));
+    await checkTable();
+  });
+});
+
 test("出演枠の押下中にタブ・表示モード・日付・調整・エリアを切り替えても旧操作が残らない", async t => {
   const { page, card, myCard, down, stored, press, dialogs } = await cardPage(t);
   await card.click();
