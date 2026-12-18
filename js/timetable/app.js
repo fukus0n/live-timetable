@@ -176,14 +176,34 @@ startTimetable();
 
 function initDaySwitcher() {
   const container = $("day-switcher");
+  const reveal = button => {
+    const visible = container.getBoundingClientRect();
+    const target = button.getBoundingClientRect();
+    if (target.left < visible.left) container.scrollLeft += Math.floor(target.left - visible.left);
+    else if (target.right > visible.right) container.scrollLeft += Math.ceil(target.right - visible.right);
+  };
   container.innerHTML = "";
   state.eventDays.forEach((day) => {
     const button = document.createElement("button");
+    button.type = "button";
     button.id = `day-${day.key}-btn`;
-    button.className = `${DAY_BUTTON_BASE} ${day.key === state.currentDay ? DAY_BUTTON_STATE.active : DAY_BUTTON_STATE.inactive}`;
     button.textContent = `${day.date.day}日(${day.date.weekday})`;
+    button.addEventListener("focus", () => reveal(button));
     button.onclick = () => switchDay(day.key);
     container.appendChild(button);
+  });
+  updateDayButtons();
+  new ResizeObserver(() => {
+    reveal(container.querySelector("button:focus") ?? $(`day-${state.currentDay}-btn`));
+  }).observe(container);
+}
+
+function updateDayButtons() {
+  state.eventDays.forEach((day) => {
+    const button = $(`day-${day.key}-btn`);
+    const active = day.key === state.currentDay;
+    button.className = `${DAY_BUTTON_BASE} ${active ? DAY_BUTTON_STATE.active : DAY_BUTTON_STATE.inactive}`;
+    button.setAttribute("aria-pressed", String(active));
   });
 }
 
@@ -191,10 +211,7 @@ function switchDay(dayKey) {
   if (!state.schedulesByDay[dayKey]) return;
   cancelPendingEdit();
   state.currentDay = dayKey;
-  state.eventDays.forEach((day) => {
-    const button = $(`day-${day.key}-btn`);
-    button.className = `${DAY_BUTTON_BASE} ${day.key === dayKey ? DAY_BUTTON_STATE.active : DAY_BUTTON_STATE.inactive}`;
-  });
+  updateDayButtons();
   renderCurrentView();
 }
 
