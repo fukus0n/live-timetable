@@ -7371,3 +7371,7 @@ test("版36からの更新失敗時は旧版を維持し、再試行後はオフ
 test("版37からの更新失敗時は旧版を維持し、再試行後はオフラインで新版の個人予定JSとCSSを使う", async t => {
   await checkShellUpgrade(t, 37, ["js/timetable/model.js", "js/timetable/personal.js", "assets/css/timetable.css"]);
 });
+
+test("版38からの更新失敗時は旧版を維持し、再試行後はオフラインで新版の収録読込と更新確認のJSを使う", async t => {
+  await checkShellUpgrade(t, 38, ["js/shared/offline.js", "js/timetable/model.js", "js/timetable/offline-ui.js"]);
+});
