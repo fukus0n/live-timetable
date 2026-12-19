@@ -190,3 +190,7 @@ Node.js 24.22.3、Playwright 1.65.1、Chromium 159.0.8154.6。既設の `PLAYWRI
 | [T-006](tickets/T-006.md) | `0b7f3ba` | `ed9eb28` |
 | [T-007](tickets/T-007.md) | `aabaaf4` | `fe92233` |
 | [T-008](tickets/T-008.md) | `7e270ef` | `f9e234b` |
+| [T-009](tickets/T-009.md) | `10aeb4c` | `955d354` |
+| [T-010](tickets/T-010.md) | `a7c19eb` | `58f40b9` |
+| [T-011](tickets/T-011.md) | `f6d5b10` | `6c7e61b` |
+| [T-012](tickets/T-012.md) | `3c8de5c` | `137094e` |
