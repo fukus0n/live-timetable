@@ -82,3 +82,4 @@ Node.js 24.22.3、Playwright Chromium 159.0.8154.6、新規コンテキストと
 | [T-001](tickets/T-001.md) | `8a8efab` | `17e0e82` |
 | [T-002](tickets/T-002.md) | `4064985` | `81d92d2` |
 | [T-004](tickets/T-004.md) | `d236967` | `4f9d420` |
+| [T-003](tickets/T-003.md) | `0ae6847` | `244f324` |
