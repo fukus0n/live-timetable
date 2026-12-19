@@ -5464,6 +5464,143 @@ for (const offline of [true, false]) {
   });
 }
 
+const timetableListLink = "header .timetable-header-actions a";
+
+async function checkStartupFocus(page, listIsVisible = true) {
+  for (const key of ["Tab", "Shift+Tab"]) {
+    let reachedList = false;
+    for (let step = 0; step < 4; step++) {
+      await page.keyboard.press(key);
+      const target = await page.evaluate(() => {
+        const element = document.activeElement;
+        if (element === document.body) return "body";
+        if (element.matches("#data-load-error a[href='./events.html']")) return "list";
+        return element.id || element.tagName;
+      });
+      assert.ok(target === "body" || (listIsVisible && target === "list"), `${key}: ${target}`);
+      reachedList ||= target === "list";
+    }
+    assert.equal(reachedList, listIsVisible, key);
+  }
+  for (const selector of [timetableListLink, "#tab-list", "#schedule-mode-my", "#time-slider"]) {
+    const control = page.locator(selector);
+    await control.focus();
+    assert.equal(await control.evaluate(el => el === document.activeElement), false, selector);
+  }
+}
+
+async function checkReadyFocus(page) {
+  const panel = page.locator("#data-load-error");
+  assert.equal(await panel.isVisible(), false);
+  for (const selector of ["#day-day1-btn", timetableListLink]) {
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator(selector).evaluate(el => el === document.activeElement), true, selector);
+  }
+  const tab = page.locator("#tab-list");
+  await tab.focus();
+  assert.equal(await tab.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  await page.locator("#artist-directory").waitFor();
+}
+
+test("T-010 カタログ障害時は狭幅で一覧へ戻って取込を選べ、配信復旧後は収録を開ける", async t => {
+  const builtin = rangeEvent("builtin", null);
+  const base = await startServer(t, rangeCatalog(builtin));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: "block", hasTouch: true, viewport: { width: 320, height: 568 } });
+  page.setDefaultTimeout(5000);
+  const { original, originalRaw, seed, card, checkStorage } = importedRemovalFixture();
+  await page.goto(base + "events.html");
+  await seed(page);
+  const catalogPath = "**/data/event-catalog.json";
+  await page.route(catalogPath, route => route.fulfill({ status: 503 }));
+
+  const url = base + "index.html?event=builtin";
+  for (const method of ["Enter", "tap"]) {
+    await page.goto(url);
+    const panel = page.locator("#data-load-error[role=alert]");
+    assert.match(await panel.innerText(), /ページを初期化できませんでした。\s*イベント一覧を読み込めません/);
+    const list = panel.getByRole("link", { name: "イベント一覧" });
+    await list.waitFor();
+    await checkStartupFocus(page);
+    if (method === "Enter") {
+      for (let step = 0; step < 4 && !await list.evaluate(el => el === document.activeElement); step++) {
+        await page.keyboard.press("Tab");
+      }
+      assert.equal(await list.evaluate(el => el === document.activeElement), true);
+    }
+    await Promise.all([
+      page.waitForURL(base + "events.html"),
+      method === "Enter" ? page.keyboard.press("Enter") : list.tap(),
+    ]);
+  }
+
+  const openImport = card(page).getByRole("link", { name: "タイテを開く" });
+  assert.match(await openImport.getAttribute("href"), /source=imported$/);
+  await openImport.tap();
+  await checkTimetable(page, original);
+  await checkReadyFocus(page);
+  assert.deepEqual(await page.evaluate(async () => {
+    const { state } = await import("./js/timetable/model.js");
+    return [state.activeEventIsImported, Object.values(state.scheduleAdjustments.acts)[0].startOffset,
+      state.manualEntries[0].name, state.scheduleMemos[0].name];
+  }), [true, 5, "手入力の予定", "保存したメモ"]);
+  await page.locator("#tab-schedule").click();
+  assert.equal(await page.locator("#stage-columns .fa-star").count(), 1);
+  await checkStorage(page, originalRaw);
+
+  await page.goto(url);
+  await page.locator("#data-load-error[role=alert]").waitFor();
+  await page.unroute(catalogPath);
+  await page.reload();
+  await checkTimetable(page, builtin);
+  await checkReadyFocus(page);
+});
+
+for (const moduleMissing of [true, false]) {
+  const waitMs = moduleMissing ? 8000 : 20000;
+  test(`T-010 ${waitMs / 1000}秒の起動案内で一覧へ戻れ、初回読込中はタイテを操作できない`, async t => {
+    const data = rangeEvent("startup", null);
+    const { page, base } = await rangePage(t, rangeCatalog(data));
+    const time = Date.UTC(2026, 0, 1);
+    await page.clock.install({ time });
+    await page.clock.pauseAt(time + 1000);
+    if (moduleMissing) {
+      await page.route("**/js/timetable/app.js", route => route.abort());
+    } else {
+      await page.addInitScript(() => {
+        const fetchData = window.fetch.bind(window);
+        window.fetch = async (url, options) => {
+          if (url === "./data/event-catalog.json") await new Promise(resolve => { window.resumeCatalog = resolve; });
+          return fetchData(url, options);
+        };
+      });
+    }
+    await page.goto(base + "index.html");
+    if (!moduleMissing) await page.waitForFunction(() => window.resumeCatalog);
+    const panel = page.locator("#data-load-error");
+    await page.clock.fastForward(waitMs - 1);
+    assert.match(await panel.innerText(), /イベントデータを読み込んでいます/);
+    await checkStartupFocus(page, false);
+    await page.clock.fastForward(1);
+    const reason = moduleMissing ? /JavaScriptを読み込めません.*再読み込み/s : /初期化に時間がかかっています.*再読み込み/s;
+    assert.match(await panel.innerText(), reason);
+    const list = panel.getByRole("link", { name: "イベント一覧" });
+    await list.waitFor();
+    await checkStartupFocus(page);
+    if (moduleMissing) {
+      await list.click();
+      await page.waitForURL(base + "events.html");
+    } else {
+      await list.focus();
+      await page.evaluate(() => window.resumeCatalog());
+      await checkTimetable(page, data);
+      await checkReadyFocus(page);
+    }
+  });
+}
+
 test("カタログ障害時は取込の明示と有効な本文キーの一致がなければ元のエラーを表示する", async t => {
   const { page, base } = await rangePage(t, new Map());
   const data = rangeEvent("my-test", null);
@@ -5506,7 +5643,11 @@ test("カタログが正常なら取込カードでも同キーの収録を優�
     if (body === null) overrides.delete("data/my-test.json");
     else overrides.set("data/my-test.json", body);
     await page.reload();
-    assert.match(await page.locator("#data-load-error[role=alert]").textContent(), reason);
+    const panel = page.locator("#data-load-error[role=alert]");
+    assert.match(await panel.textContent(), reason);
+    const list = panel.getByRole("link", { name: "イベント一覧" });
+    await list.waitFor();
+    await checkStartupFocus(page);
   }
 });
 
@@ -6037,6 +6178,7 @@ test("T-005 再読み込み開始後に別タブが掲載終了を保存して�
   const ended = page.getByRole("alert").filter({ hasText: "掲載が終了しました" });
   const list = ended.getByRole("link", { name: "イベント一覧" });
   await list.waitFor({ timeout: 3000 });
+  await checkStartupFocus(page);
   assert.equal(page.url(), originalUrl);
   assert.equal(await page.locator("#event-name-display").textContent(), "");
   await imported.checkStorage(page, imported.originalRaw);
@@ -6046,7 +6188,9 @@ test("T-005 再読み込み開始後に別タブが掲載終了を保存して�
   await updater.goto(originalUrl);
   await checkTimetable(updater, imported.original);
   await list.click();
-  await page.locator(`a[href*="event=${imported.original.event.key}&source=imported"]`).waitFor();
+  await page.locator(`a[href*="event=${imported.original.event.key}&source=imported"]`).click();
+  await checkTimetable(page, imported.original);
+  await imported.checkStorage(page, imported.originalRaw);
 });
 
 for (const [bodyStatus, withImport] of [[200, false], [200, true], [404, true]]) {
@@ -6088,8 +6232,12 @@ for (const [bodyStatus, withImport] of [[200, false], [200, true], [404, true]])
     if (bodyStatus === 200) {
       await checkTimetable(page, changed);
       assert.equal(await page.locator("#event-name-display").innerText(), changed.event.name);
+      const tab = page.locator("#tab-list");
+      await tab.focus();
+      assert.equal(await tab.evaluate(el => el === document.activeElement), true);
     } else {
       assert.equal(await page.locator("#event-name-display").textContent(), "");
+      await checkStartupFocus(page);
     }
     if (imported) await imported.checkStorage(page, imported.originalRaw);
   });
