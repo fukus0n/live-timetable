@@ -234,3 +234,4 @@ Node.js v24.22.3、Playwright 1.65.1、Chromium 159.0.8154.6。`PLAYWRIGHT_BROWS
 | [T-002](tickets/T-002.md) | `80cae69` | `3dd3343` |
 | [T-003](tickets/T-003.md) | `36e03bd` | `cf82be2` |
 | [T-004](tickets/T-004.md) | `d47e5e0` | `210bfe0` |
+| [T-005](tickets/T-005.md) | `57fe820` | `e083792` |
