@@ -5061,6 +5061,130 @@ for (const [kind, { tab, cards, add }] of Object.entries(personalViews)) {
   });
 }
 
+for (const [kind, { tab, cards, add }] of Object.entries(personalViews)) {
+  test(`分単位の予定を有効な初期値と任意の分で追加し、再読込で復元する（${kind}）`, async t => {
+    const ranges = [
+      { start: "09:02", end: "21:03", axis: [540, 1320], initial: ["12:00", "12:25"] },
+      { start: "12:02", end: "12:32", axis: [720, 780], initial: ["12:02", "12:30"] },
+      { start: "09:00", end: "12:03", axis: [540, 780], initial: ["11:45", "12:03"] },
+      { start: "00:00", end: "00:01", axis: [0, 60], initial: ["00:00", "00:01"] },
+      { start: "23:55", end: "23:59", axis: [1380, 1439], initial: ["23:55", "23:59"] },
+      { start: "09:00", end: "22:00", axis: [540, 1320], initial: ["12:00", "12:25"] },
+    ];
+    const events = ranges.map(({ start, end }, i) => {
+      const event = rangeEvent(`personal-minute-${i}`, { start, end });
+      Object.assign(event.schedule.day1["main-stage"][0], { start, end });
+      return event;
+    });
+    const { page, base } = await rangePage(t, rangeCatalog(...events));
+    const modal = page.locator("#manual-entry-modal");
+    const nameInput = modal.locator("#manual-entry-name");
+    const startInput = modal.locator("#manual-entry-start");
+    const endInput = modal.locator("#manual-entry-end");
+    const timeValues = () => Promise.all([startInput.inputValue(), endInput.inputValue()]);
+    const addButton = page.getByRole("button", { name: add, exact: true });
+
+    for (const [i, event] of events.entries()) {
+      const { start, end, axis, initial } = ranges[i];
+      await page.goto(base + "?event=" + event.event.key);
+      await checkTimetable(page, event, ...axis);
+      await page.locator(tab).click();
+      await addButton.click();
+      assert.deepEqual(await timeValues(), initial, `${start}〜${end}の初期値`);
+      const expected = [{ name: "初期値で追加", start: initial[0], end: initial[1] }];
+      await nameInput.fill(expected[0].name);
+      await submitPersonal(page);
+      assert.deepEqual(await Promise.all([startInput, endInput].map(input =>
+        input.evaluate(el => el.validity.stepMismatch))), [false, false], `${start}〜${end}の初期値で送信`);
+      await modal.waitFor({ state: "hidden" });
+
+      if (start === "09:00" && end === "22:00") {
+        const entry = { name: "任意の分で追加", start: "12:01", end: "12:24" };
+        await addButton.click();
+        await nameInput.fill(entry.name);
+        await startInput.fill(entry.start);
+        await endInput.fill(entry.end);
+        await submitPersonal(page);
+        await modal.waitFor({ state: "hidden" });
+        expected.push(entry);
+      }
+
+      await page.reload();
+      await checkTimetable(page, event, ...axis);
+      const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)),
+        `morimori_${kind}_${event.event.key}`);
+      assert.deepEqual(saved.map(({ name, start, end }) => ({ name, start, end })), expected);
+      await page.locator(tab).click();
+      for (const entry of expected) {
+        await page.locator(cards).getByText(entry.name, { exact: true }).click();
+        assert.deepEqual(await timeValues(), [entry.start, entry.end]);
+        await modal.getByRole("button", { name: "キャンセル" }).click();
+      }
+    }
+  });
+
+  test(`分単位の予定は同キー再取込後も改名でき、不正な時刻は保存しない（${kind}）`, async t => {
+    const { page, base } = await rangePage(t, new Map());
+    const original = rangeEvent("personal-minute-import", { start: "09:02", end: "21:03" });
+    const replacement = rangeEvent(original.event.key, { start: "09:00", end: "22:00" });
+    replacement.event.name = "時刻範囲を変更した版";
+    const openVersion = async event => {
+      await page.goto(base + "events.html");
+      if (event === replacement) page.once("dialog", dialog => dialog.accept());
+      await importEvent(page, event);
+      await page.locator("#import-message").filter({ hasText: "追加しました" }).waitFor();
+      await page.locator("#imported-events article").getByText("タイテを開く").click();
+      await checkTimetable(page, event, 540, 1320);
+      await page.locator(tab).click();
+    };
+    const modal = page.locator("#manual-entry-modal");
+    const nameInput = modal.locator("#manual-entry-name");
+    const startInput = modal.locator("#manual-entry-start");
+    const endInput = modal.locator("#manual-entry-end");
+    const stored = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)),
+      `morimori_${kind}_${original.event.key}`);
+    const card = name => page.locator(cards).getByText(name, { exact: true });
+
+    await openVersion(original);
+    await page.getByRole("button", { name: add, exact: true }).click();
+    await nameInput.fill("旧版で追加");
+    await startInput.fill("10:02");
+    await endInput.fill("10:27");
+    await submitPersonal(page);
+    await modal.waitFor({ state: "hidden" });
+    const [entry] = await stored();
+    assert.deepEqual([entry.start, entry.end], ["10:02", "10:27"]);
+
+    await openVersion(replacement);
+    await card(entry.name).click();
+    assert.deepEqual([await startInput.inputValue(), await endInput.inputValue()], [entry.start, entry.end]);
+    const renamed = { ...entry, name: "新版で改名" };
+    await nameInput.fill(renamed.name);
+    await submitPersonal(page);
+    assert.deepEqual(await Promise.all([startInput, endInput].map(input =>
+      input.evaluate(el => el.validity.stepMismatch))), [false, false], "時刻を変えずに改名");
+    await modal.waitFor({ state: "hidden" });
+    await page.reload();
+    await checkTimetable(page, replacement, 540, 1320);
+    assert.deepEqual(await stored(), [renamed]);
+    await page.locator(tab).click();
+    await card(renamed.name).click();
+    assert.deepEqual([await startInput.inputValue(), await endInput.inputValue()], [entry.start, entry.end]);
+
+    await nameInput.fill("拒否する更新");
+    for (const [start, end] of [
+      ["08:59", "10:27"], ["10:02", "22:01"], ["", "10:27"], ["10:02", ""],
+      ["10:02", "10:02"], ["10:27", "10:02"],
+    ]) {
+      await startInput.fill(start);
+      await endInput.fill(end);
+      await submitPersonal(page);
+      assert.equal(await modal.isVisible(), true, `${start}〜${end}の編集を拒否`);
+      assert.deepEqual(await stored(), [renamed]);
+    }
+  });
+}
+
 test("予定メモの編集開始後に保存先でIDが重複した場合も更新と削除を中断する", async t => {
   const entry = personalEntry("one", "編集中", "10:00", "10:25");
   const { page, keys, originals, stored } = await personalPage(t, [[], [entry]]);
