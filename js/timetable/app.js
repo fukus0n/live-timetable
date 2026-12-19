@@ -138,19 +138,21 @@ function renderCurrentView() {
   } else renderGrid();
 }
 
+function showStartupFailure(message, detail = "") {
+  $("data-load-error").setAttribute("role", "alert");
+  $("data-load-message").textContent = message;
+  const description = $("data-load-detail");
+  description.textContent = detail;
+  description.hidden = !detail;
+  $("data-load-list-link").hidden = false;
+}
+
 window.__morimoriStartupStarted = true;
 async function startTimetable() {
   try {
     const applyingUpdate = consumeUpdateNavigation();
     if (!await initData(applyingUpdate)) {
-      const panel = $("data-load-error");
-      panel.setAttribute("role", "alert");
-      panel.classList.add("flex-col", "gap-3");
-      const list = document.createElement("a");
-      list.href = "./events.html";
-      list.className = "rounded bg-purple-600 px-3 py-2 text-white hover:bg-purple-700";
-      list.textContent = "イベント一覧";
-      panel.replaceChildren(ENDED_EVENT_MESSAGE, list);
+      showStartupFailure(ENDED_EVENT_MESSAGE);
       return;
     }
     renderLegacySelectionNotice();
@@ -168,8 +170,9 @@ async function startTimetable() {
     state.simulationMinutes = 720;
     updateTimeAxis();
     renderCurrentView();
-    $("data-load-error").style.display = "none";
     initializeOfflineSupport({ applyingUpdate });
+    $("data-load-error").hidden = true;
+    $("timetable-content").inert = false;
   } catch (error) {
     console.error("アプリの初期化に失敗しました:", error);
     setOfflinePreparationState(
@@ -177,11 +180,11 @@ async function startTimetable() {
       "イベントデータを読み込めません。通信を確認して再読み込みしてください",
       false,
     );
-    const panel = $("data-load-error");
-    panel.style.display = "flex";
-    panel.setAttribute("role", "alert");
-    panel.style.color = "#991b1b";
-    panel.textContent = "ページを初期化できませんでした。" + error.message;
+    $("data-load-error").style.color = "#991b1b";
+    showStartupFailure(
+      "ページを初期化できませんでした。",
+      `${error.message}\n通信を確認して再読み込みしてください。`,
+    );
   }
 }
 

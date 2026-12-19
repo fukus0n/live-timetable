@@ -12,7 +12,7 @@ export function isModalOpen() {
 }
 
 function setBackgroundInert(inert) {
-  for (const element of document.querySelectorAll("body > header, body > nav, #schedule-mode-switcher, body > main")) {
+  for (const element of $("timetable-content").querySelectorAll(":scope > header, :scope > nav, #schedule-mode-switcher, :scope > main")) {
     element.inert = inert;
   }
 }

@@ -21,27 +21,41 @@
   </head>
 
   <body class="flex flex-col text-slate-800 h-[100dvh]">
-    <div id="data-load-error" role="status" aria-live="polite" style="position:fixed;inset:0;z-index:200;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:1.5rem;text-align:center;color:#475569;font-weight:700;">
-      <span>イベントデータを読み込んでいます…</span>
+    <div id="data-load-error" role="status" aria-live="polite">
+      <div>
+        <p id="data-load-message">イベントデータを読み込んでいます…</p>
+        <p id="data-load-detail" hidden></p>
+        <a id="data-load-list-link" href="./events.html" class="rounded bg-purple-600 px-3 py-2 text-white hover:bg-purple-700" hidden>イベント一覧</a>
+      </div>
     </div>
     <script>
-      setTimeout(() => {
+      {
         const panel = document.getElementById("data-load-error");
-        if (panel.style.display === "none") return;
-        panel.style.display = "flex";
-        if (!window.__morimoriStartupStarted) {
+        const showStartupWarning = (message, detail) => {
           panel.setAttribute("role", "alert");
-          panel.innerHTML = "<div><div style='font-size:1.1rem;margin-bottom:.5rem'>アプリのJavaScriptを読み込めません</div><div style='font-size:.9rem;font-weight:400'>ChromeでHTMLファイルを直接開いている場合は、VS CodeのLive Serverなどローカルサーバー経由で開いてください。すでにサーバー経由の場合は、Ctrl+Shift+Rで再読み込みしてください。</div></div>";
-        }
-      }, 8000);
-      setTimeout(() => {
-        const panel = document.getElementById("data-load-error");
-        if (panel.style.display === "none" || panel.getAttribute("role") === "alert" || !window.__morimoriStartupStarted)
-          return;
-        panel.setAttribute("role", "alert");
-        panel.innerHTML = "<div><div style='font-size:1.1rem;margin-bottom:.5rem'>初期化に時間がかかっています</div><div style='font-size:.9rem;font-weight:400'>ローカルサーバー経由で開いているか、data/event-catalog.jsonとイベントJSONを読み込めるか確認してください。再読み込みしても続く場合は、ブラウザの開発者ツール Console に表示されるエラーを確認してください。</div></div>";
-      }, 20000);
+          document.getElementById("data-load-message").textContent = message;
+          const description = document.getElementById("data-load-detail");
+          description.textContent = detail;
+          description.hidden = false;
+          document.getElementById("data-load-list-link").hidden = false;
+        };
+        setTimeout(() => {
+          if (panel.hidden || window.__morimoriStartupStarted) return;
+          showStartupWarning(
+            "アプリのJavaScriptを読み込めません",
+            "ChromeでHTMLファイルを直接開いている場合は、VS CodeのLive Serverなどローカルサーバー経由で開いてください。すでにサーバー経由の場合は、Ctrl+Shift+Rで再読み込みしてください。",
+          );
+        }, 8000);
+        setTimeout(() => {
+          if (panel.hidden || panel.getAttribute("role") === "alert" || !window.__morimoriStartupStarted) return;
+          showStartupWarning(
+            "初期化に時間がかかっています",
+            "ローカルサーバー経由で開いているか、data/event-catalog.jsonとイベントJSONを読み込めるか確認してください。再読み込みしても続く場合は、ブラウザの開発者ツール Console に表示されるエラーを確認してください。",
+          );
+        }, 20000);
+      }
     </script>
+    <div id="timetable-content" class="flex min-h-0 flex-1 flex-col" inert>
     <!-- ヘッダー -->
     <header
       class="bg-gradient-to-r from-pink-500 via-purple-500 to-orange-400 text-white shadow-sm px-3 py-1.5 flex-none z-30"
@@ -546,5 +560,6 @@
       </button>
     </div>
 
+    </div>
   </body>
 </html>
