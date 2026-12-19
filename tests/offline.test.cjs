@@ -571,7 +571,7 @@ test("収録の更新とオフライン再読込を往復しても未照合の�
     await page.locator("#check-event-updates").click();
     await page.locator("#reload-updated-event").waitFor();
     await page.context().setOffline(true);
-    await page.locator("#reload-updated-event").click();
+    await Promise.all([page.waitForEvent("domcontentloaded"), page.locator("#reload-updated-event").click()]);
     await checkTimetable(page, data, 60);
   };
   await update(selectionEvent("開始変更"));
@@ -5577,9 +5577,457 @@ async function checkSavedChange(page, name = "first", time = "10:05") {
   };
   await checkDisplay("first", "10:00");
   await page.context().setOffline(true);
-  await reload.click();
+  await Promise.all([page.waitForEvent("domcontentloaded"), reload.click()]);
   await checkDisplay(name, time);
 }
+
+for (const [label, path, requested] of [
+  ["キーなし", "index.html", ""],
+  ["未知キー", "", "&event=unknown"],
+  ["明示キー", "index.html", "&event=first"],
+]) {
+  test(`T-005 更新の再読み込みは表示中の収録とURL指定を維持する（${label}）`, async t => {
+    const first = rangeEvent("first");
+    const second = rangeEvent("second");
+    const added = rangeEvent("added");
+    const catalogPath = "data/event-catalog.json";
+    const overrides = rangeCatalog(first, second);
+    const { page, base } = await rangePage(t, overrides, "allow");
+    await page.locator("#offline-storage-summary").filter({ hasText: "2/2 件のデータをオフライン保存済み" }).waitFor();
+    const originalUrl = `${base}${path}?from=home&tag=1&tag=2${requested}#timetable`;
+    await page.goto(originalUrl);
+    await checkTimetable(page, first);
+
+    overrides.set(catalogPath, rangeCatalog(second, first).get(catalogPath));
+    assert.match(await checkUpdates(page), /最新です/);
+    const reload = page.locator("#reload-updated-event");
+    assert.equal(await reload.isVisible(), false);
+
+    first.event.name += " 更新後";
+    const updated = rangeCatalog(added, second, first);
+    for (const [file, body] of updated) overrides.set(file, body);
+    assert.match(await checkUpdates(page), /再読み込み/);
+    await page.context().setOffline(true);
+    await Promise.all([page.waitForEvent("domcontentloaded", { timeout: 10000 }), reload.click()]);
+    assert.ok(await page.locator("#event-name-display").count(), `${page.url()} ${await page.title()}`);
+    await checkTimetable(page, first);
+    const destination = new URL(page.url());
+    assert.equal(destination.pathname, new URL(originalUrl).pathname);
+    assert.equal(destination.hash, "#timetable");
+    assert.equal(destination.searchParams.get("event"), "first");
+    assert.equal(destination.searchParams.get("from"), "home");
+    assert.deepEqual(destination.searchParams.getAll("tag"), ["1", "2"]);
+
+    await page.goto(originalUrl);
+    await checkTimetable(page, requested === "&event=first" ? first : added);
+  });
+}
+
+test("T-005 別タブでの掲載終了を次の確認と既に出た再読み込みの押下で案内する", async t => {
+  const imported = importedRemovalFixture();
+  const first = rangeEvent(imported.original.event.key);
+  first.event.name = "掲載中の収録";
+  const otherEvent = rangeEvent("second");
+  const catalogPath = "data/event-catalog.json";
+  const overrides = rangeCatalog(first, otherEvent);
+  const { page, base } = await rangePage(t, overrides, "allow");
+  await page.locator("#offline-storage-summary").filter({ hasText: "2/2 件のデータをオフライン保存済み" }).waitFor();
+  await imported.seed(page);
+  const originalUrl = `${base}?event=${first.event.key}&source=imported#timetable`;
+  const stale = await page.context().newPage();
+  stale.setDefaultTimeout(10000);
+  for (const tab of [page, stale]) {
+    await tab.goto(originalUrl);
+    await checkTimetable(tab, first);
+  }
+
+  const changed = structuredClone(first);
+  changed.event.name += " 更新";
+  for (const [file, body] of rangeCatalog(changed, otherEvent)) overrides.set(file, body);
+  for (const tab of [page, stale]) assert.match(await checkUpdates(tab), /再読み込み/);
+
+  const updater = await page.context().newPage();
+  updater.setDefaultTimeout(10000);
+  await updater.goto(base + "?event=second");
+  await checkTimetable(updater, otherEvent);
+  overrides.set(catalogPath, rangeCatalog(otherEvent).get(catalogPath));
+  await checkUpdates(updater);
+  await checkUpdates(page);
+  const checkEndedNotice = async tab => {
+    const result = tab.locator("#event-update-result");
+    await result.filter({ hasText: /掲載が終了/ }).waitFor();
+    assert.doesNotMatch(await result.innerText(), /保存しました|再読み込み/);
+    assert.equal(await tab.locator("#reload-updated-event").isVisible(), false);
+    assert.equal(tab.url(), originalUrl);
+    await checkTimetable(tab, first);
+    await imported.checkStorage(tab, imported.originalRaw);
+    const list = result.getByRole("link", { name: "イベント一覧" });
+    await list.waitFor();
+    return list;
+  };
+  await checkEndedNotice(page);
+
+  const reload = stale.locator("#reload-updated-event");
+  assert.ok(await reload.isVisible());
+  await stale.context().setOffline(true);
+  // 比較を返さない旧Worker相当では掲載終了と断定せず、もう一度照合できる。
+  await stale.evaluate(() => {
+    const post = ServiceWorker.prototype.postMessage;
+    ServiceWorker.prototype.postMessage = function ({ type }, ports) {
+      ServiceWorker.prototype.postMessage = post;
+      return post.call(this, { type }, ports);
+    };
+  });
+  await reload.click();
+  await stale.locator("#event-update-result").filter({ hasText: "保存状態を確認できませんでした" }).waitFor();
+  assert.equal(stale.url(), originalUrl);
+  await reload.click();
+  const list = await checkEndedNotice(stale);
+  await list.click();
+  assert.equal(stale.url(), base + "events.html");
+  await stale.locator("#builtin-events").getByText(otherEvent.event.name, { exact: true }).waitFor();
+  assert.equal(await stale.locator("#builtin-events article").count(), 1);
+  await imported.card(stale).locator(`a[href*="source=imported"]`).click();
+  await checkTimetable(stale, imported.original);
+  await imported.checkStorage(stale, imported.originalRaw);
+});
+
+for (const [label, startId, otherTab] of [
+  ["同じタブの更新確認", "check-event-updates", false],
+  ["同じタブの準備再試行", "offline-prep-retry", false],
+  ["別タブの更新確認", "check-event-updates", true],
+]) {
+  test(`T-005 ${label}で掲載終了を保存中に以前の反映操作で移動しない`, { timeout: 25000 }, async t => {
+    const imported = importedRemovalFixture();
+    const first = rangeEvent(imported.original.event.key);
+    first.event.name = "掲載中の収録";
+    const second = rangeEvent("second");
+    const catalogPath = "data/event-catalog.json";
+    const overrides = rangeCatalog(first, second);
+    const { page, base } = await rangePage(t, overrides, "allow");
+    await page.locator("#offline-storage-summary").filter({ hasText: "2/2 件のデータをオフライン保存済み" }).waitFor();
+    await imported.seed(page);
+    const originalUrl = `${base}?event=${first.event.key}&source=imported#timetable`;
+    await page.goto(originalUrl);
+    await checkTimetable(page, first);
+
+    const changed = structuredClone(first);
+    changed.event.name += " 更新";
+    for (const [file, body] of rangeCatalog(changed, second)) overrides.set(file, body);
+    assert.match(await checkUpdates(page), /再読み込み/);
+    const reload = page.locator("#reload-updated-event");
+    assert.ok(await reload.isVisible());
+
+    const context = page.context();
+    if (startId === "offline-prep-retry") {
+      assert.ok(await page.evaluate(async name => (await caches.open(name)).delete("./data/second.json"),
+        await activeCache(page)));
+      await context.route("**/data/second.json", route => route.abort(), { times: 1 });
+      assert.match(await checkUpdates(page), /更新を確認できませんでした/);
+      await page.locator("#offline-prep-retry:enabled").waitFor();
+      assert.ok(await reload.isEnabled());
+    }
+
+    const updater = otherTab ? await context.newPage() : page;
+    if (otherTab) {
+      updater.setDefaultTimeout(10000);
+      await updater.goto(base + "?event=second");
+      await checkTimetable(updater, second);
+    }
+    const [worker] = context.serviceWorkers();
+    await worker.evaluate(() => {
+      const put = Cache.prototype.put;
+      let reached;
+      self.t005WritePending = new Promise(resolve => { reached = resolve; });
+      const resume = new Promise(resolve => { self.t005ResumeWrite = resolve; });
+      Cache.prototype.put = async function (request, response) {
+        if (String(request).endsWith("/active-data")) {
+          Cache.prototype.put = put;
+          reached();
+          await resume;
+        }
+        return put.call(this, request, response);
+      };
+    });
+    overrides.set(catalogPath, rangeCatalog(second).get(catalogPath));
+    const result = page.locator("#event-update-result");
+    try {
+      await updater.locator(`#${startId}`).click();
+      await worker.evaluate(() => self.t005WritePending);
+      if (otherTab) {
+        await reload.click();
+        await result.filter({ hasText: "保存状態を確認できませんでした" }).waitFor();
+        assert.ok(await reload.isEnabled());
+      } else {
+        assert.ok(await reload.isDisabled(), "保存中は以前の反映ボタンを無効にする");
+        assert.ok(await page.locator("#check-event-updates").isDisabled());
+        assert.ok(await page.locator("#offline-prep-retry").isDisabled());
+        await reload.dispatchEvent("click");
+      }
+      assert.equal(page.url(), originalUrl);
+      await checkTimetable(page, first);
+    } finally {
+      await worker.evaluate(() => self.t005ResumeWrite());
+    }
+    if (otherTab) {
+      await updater.locator("#check-event-updates:enabled").waitFor();
+      await context.setOffline(true);
+      await reload.click();
+    }
+    await result.filter({ hasText: "掲載が終了しました" }).waitFor();
+    assert.equal(await reload.isVisible(), false);
+    await result.getByRole("link", { name: "イベント一覧" }).waitFor();
+    assert.equal(page.url(), originalUrl);
+    await checkTimetable(page, first);
+    await imported.checkStorage(page, imported.originalRaw);
+  });
+}
+
+async function prepareUpdateNavigation(t, withImport) {
+  const imported = withImport ? importedRemovalFixture() : null;
+  const first = rangeEvent(imported?.original.event.key ?? "first");
+  const second = rangeEvent("second");
+  const overrides = rangeCatalog(first, second);
+  const { page, base } = await rangePage(t, overrides, "allow");
+  await page.locator("#offline-storage-summary").filter({ hasText: "2/2 件のデータをオフライン保存済み" }).waitFor();
+  if (imported) await imported.seed(page);
+  const originalUrl = `${base}index.html${imported ? `?event=${first.event.key}&source=imported` : ""}`;
+  await page.goto(originalUrl);
+  await checkTimetable(page, first);
+
+  const changed = structuredClone(first);
+  changed.event.name += " 更新";
+  for (const [file, body] of rangeCatalog(second, changed)) overrides.set(file, body);
+  assert.match(await checkUpdates(page), /再読み込み/);
+  return { page, base, originalUrl, first, changed, second, overrides, imported };
+}
+
+async function holdUpdateNavigation(page) {
+  const [worker] = page.context().serviceWorkers();
+  await worker.evaluate(() => {
+    const match = Cache.prototype.match;
+    let reached;
+    self.t005NavigationPending = new Promise(resolve => { reached = resolve; });
+    const resume = new Promise(resolve => { self.t005ResumeNavigation = resolve; });
+    self.t005RefreshCount = 0;
+    self.addEventListener("message", event => {
+      if (event.data?.type === "REFRESH_OFFLINE_CACHE") self.t005RefreshCount++;
+    });
+    Cache.prototype.match = async function (request, options) {
+      if (String(request).endsWith("/index.html")) {
+        Cache.prototype.match = match;
+        reached();
+        await resume;
+      }
+      return match.call(this, request, options);
+    };
+  });
+  await page.evaluate(() => document.getElementById("reload-updated-event").click());
+  await worker.evaluate(async () => {
+    let timer;
+    try {
+      await Promise.race([self.t005NavigationPending, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("更新の画面遷移が始まりませんでした")), 5000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  return worker;
+}
+
+for (const withImport of [false, true]) {
+  test(`T-005 再読み込み開始後は旧画面で更新できない（同キー取込${withImport ? "あり" : "なし"}）`, { timeout: 25000 }, async t => {
+    const { page, first, changed, second, overrides, imported } = await prepareUpdateNavigation(t, withImport);
+    await page.evaluate(() => {
+      // 遷移中はPlaywrightが次の文書を待つ。登録済みのリスナーで旧文書を操作する。
+      const channel = new BroadcastChannel("t005-old-document");
+      channel.onmessage = () => {
+        const ids = ["check-event-updates", "offline-prep-retry", "reload-updated-event"];
+        const buttons = ids.map(id => document.getElementById(id));
+        const disabled = buttons.map(button => button.disabled);
+        for (const button of buttons) button.dispatchEvent(new MouseEvent("click"));
+        channel.postMessage(disabled);
+        channel.close();
+      };
+    });
+    const worker = await holdUpdateNavigation(page);
+    try {
+      overrides.set("data/event-catalog.json", rangeCatalog(second).get("data/event-catalog.json"));
+      const disabled = await worker.evaluate(() => new Promise((resolve, reject) => {
+        const channel = new BroadcastChannel("t005-old-document");
+        const timer = setTimeout(() => {
+          channel.close();
+          reject(new Error("旧画面の操作状態を取得できませんでした"));
+        }, 3000);
+        channel.onmessage = ({ data }) => {
+          clearTimeout(timer);
+          channel.close();
+          resolve(data);
+        };
+        channel.postMessage("probe");
+      }));
+      assert.deepEqual(disabled, [true, true, true]);
+      assert.equal(await worker.evaluate(() => self.t005RefreshCount), 0);
+    } finally {
+      await Promise.all([page.waitForEvent("domcontentloaded"), worker.evaluate(() => self.t005ResumeNavigation())]);
+    }
+    await checkTimetable(page, changed);
+    assert.equal(new URL(page.url()).searchParams.get("event"), first.event.key);
+
+    assert.match(await checkUpdates(page), /掲載が終了しました/);
+    await page.locator("#event-update-result").getByRole("link", { name: "イベント一覧" }).waitFor();
+    await checkTimetable(page, changed);
+    if (imported) await imported.checkStorage(page, imported.originalRaw);
+  });
+}
+
+test("T-005 再読み込み開始後に別タブが掲載終了を保存しても代わりの予定を開かない", { timeout: 25000 }, async t => {
+  const { page, base, originalUrl, second, overrides, imported } = await prepareUpdateNavigation(t, true);
+  const updater = await page.context().newPage();
+  await updater.goto(`${base}index.html?event=second`);
+  await checkTimetable(updater, second);
+  const worker = await holdUpdateNavigation(page);
+  try {
+    overrides.set("data/event-catalog.json", rangeCatalog(second).get("data/event-catalog.json"));
+    assert.match(await checkUpdates(updater), /現在表示中のイベントに変更はありません/);
+  } finally {
+    await Promise.all([page.waitForEvent("domcontentloaded"), worker.evaluate(() => self.t005ResumeNavigation())]);
+  }
+
+  const ended = page.getByRole("alert").filter({ hasText: "掲載が終了しました" });
+  const list = ended.getByRole("link", { name: "イベント一覧" });
+  await list.waitFor({ timeout: 3000 });
+  assert.equal(page.url(), originalUrl);
+  assert.equal(await page.locator("#event-name-display").textContent(), "");
+  await imported.checkStorage(page, imported.originalRaw);
+  await page.context().setOffline(true);
+
+  // 同じURLの通常起動では、これまでどおり同キーの取込を選べる。
+  await updater.goto(originalUrl);
+  await checkTimetable(updater, imported.original);
+  await list.click();
+  await page.locator(`a[href*="event=${imported.original.event.key}&source=imported"]`).waitFor();
+});
+
+for (const [bodyStatus, withImport] of [[200, false], [200, true], [404, true]]) {
+  test(`T-005 反映先の本文取得中に掲載終了を保存すると理由を案内する（HTTP ${bodyStatus}・取込${withImport ? "あり" : "なし"}）`, { timeout: 25000 }, async t => {
+    const { page, base, originalUrl, first, changed, second, overrides, imported } =
+      await prepareUpdateNavigation(t, withImport);
+    const updater = await page.context().newPage();
+    await updater.goto(`${base}index.html?event=second`);
+    await checkTimetable(updater, second);
+    const bodyPath = `data/${first.event.key}.json`;
+    await page.addInitScript(bodyUrl => {
+      const fetchData = window.fetch.bind(window);
+      window.fetch = async (url, options) => {
+        if (url === bodyUrl) await new Promise(resolve => { window.resumeUpdateBody = resolve; });
+        return fetchData(url, options);
+      };
+    }, `./${bodyPath}`);
+    const bodyResponse = page.waitForResponse(`${base}${bodyPath}`);
+    await page.locator("#reload-updated-event").click();
+    await page.waitForFunction(() => window.resumeUpdateBody);
+    try {
+      overrides.set("data/event-catalog.json", rangeCatalog(second).get("data/event-catalog.json"));
+      if (bodyStatus === 404) overrides.delete(bodyPath);
+      assert.match(await checkUpdates(updater), /現在表示中のイベントに変更はありません/);
+    } finally {
+      await page.evaluate(() => window.resumeUpdateBody());
+    }
+    assert.equal((await bodyResponse).status(), bodyStatus);
+
+    const ended = page.locator(bodyStatus === 200 ? "#event-update-result" : "#data-load-error[role=alert]")
+      .filter({ hasText: "掲載が終了しました" });
+    const list = ended.getByRole("link", { name: "イベント一覧" });
+    await list.waitFor({ timeout: 3000 });
+    assert.equal(await list.getAttribute("href"), "./events.html");
+    const expectedUrl = new URL(originalUrl);
+    expectedUrl.searchParams.set("event", first.event.key);
+    assert.equal(page.url(), expectedUrl.href);
+    assert.equal(await page.locator("#reload-updated-event").isVisible(), false);
+    if (bodyStatus === 200) {
+      await checkTimetable(page, changed);
+      assert.equal(await page.locator("#event-name-display").innerText(), changed.event.name);
+    } else {
+      assert.equal(await page.locator("#event-name-display").textContent(), "");
+    }
+    if (imported) await imported.checkStorage(page, imported.originalRaw);
+  });
+}
+
+test("T-005 再読み込みを中止した画面から再操作できる", { timeout: 25000 }, async t => {
+  const { page, originalUrl, first, changed } = await prepareUpdateNavigation(t, false);
+  const cdp = await page.context().newCDPSession(page);
+  const worker = await holdUpdateNavigation(page);
+  try {
+    await cdp.send("Page.stopLoading");
+    await page.getByText("再読み込みできませんでした。再度お試しください。").waitFor({ timeout: 3000 });
+    assert.equal(page.url(), originalUrl);
+    await checkTimetable(page, first);
+    assert.ok(await page.locator("#check-event-updates").isEnabled());
+    assert.ok(await page.locator("#offline-prep-retry").isEnabled());
+  } finally {
+    await worker.evaluate(() => self.t005ResumeNavigation());
+  }
+  await Promise.all([page.waitForEvent("domcontentloaded"), page.locator("#reload-updated-event").click()]);
+  await checkTimetable(page, changed);
+});
+
+test("T-005 反映用の保存状態照会がタイムアウトしても再操作できる", async t => {
+  const { page, originalUrl, first, changed } = await prepareUpdateNavigation(t, false);
+  await page.evaluate(() => {
+    const postMessage = ServiceWorker.prototype.postMessage;
+    const setTimer = window.setTimeout;
+    ServiceWorker.prototype.postMessage = function (message, transfer) {
+      if (message.type === "GET_OFFLINE_STATUS" && message.displayedEvent) {
+        ServiceWorker.prototype.postMessage = postMessage;
+        return;
+      }
+      return postMessage.call(this, message, transfer);
+    };
+    window.setTimeout = function (callback, delay, ...args) {
+      if (delay === 20000) {
+        window.setTimeout = setTimer;
+        delay = 100;
+      }
+      return setTimer.call(this, callback, delay, ...args);
+    };
+  });
+  const reload = page.locator("#reload-updated-event");
+  await reload.click();
+  await page.getByText("保存状態を確認できませんでした。再度お試しください。", { exact: false }).waitFor();
+  assert.equal(page.url(), originalUrl);
+  await checkTimetable(page, first);
+  assert.ok(await reload.isEnabled());
+  await Promise.all([page.waitForEvent("domcontentloaded"), reload.click()]);
+  await checkTimetable(page, changed);
+});
+
+test("T-005 Navigation APIがない環境でも遅い遷移を中止して再操作できる", { timeout: 25000 }, async t => {
+  const { page, originalUrl, first, changed } = await prepareUpdateNavigation(t, false);
+  await page.evaluate(() => {
+    Object.defineProperty(window, "navigation", { value: undefined });
+    const setTimer = window.setTimeout;
+    window.setTimeout = function (callback, delay, ...args) {
+      if (delay === 20000 && document.getElementById("event-update-message").textContent.includes("再読み込みしています")) {
+        window.setTimeout = setTimer;
+        delay = 1500;
+      }
+      return setTimer.call(this, callback, delay, ...args);
+    };
+  });
+  const worker = await holdUpdateNavigation(page);
+  try {
+    await page.getByText("再読み込みできませんでした。再度お試しください。").waitFor();
+    assert.equal(page.url(), originalUrl);
+    await checkTimetable(page, first);
+  } finally {
+    await worker.evaluate(() => self.t005ResumeNavigation());
+  }
+  await Promise.all([page.waitForEvent("domcontentloaded"), page.locator("#reload-updated-event").click()]);
+  await checkTimetable(page, changed);
+});
 
 for (const field of ["項目", "本文"]) {
   test(`表示中の収録は別タブが${field}だけを更新した後も再読み込みを案内する`, async t => {

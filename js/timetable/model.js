@@ -247,7 +247,7 @@ async function fetchEventBody(item) {
   return response.text();
 }
 
-async function loadSelectedEvent() {
+async function loadSelectedEvent(requireBuiltin) {
   const params = new URLSearchParams(location.search);
   const requested = params.get("event");
   let catalog;
@@ -256,10 +256,12 @@ async function loadSelectedEvent() {
     catalog = await EventLibrary.loadCatalog();
   } catch (error) {
     // 収録との重複を確認できないときは、取込カードで明示したイベントだけを開く。
-    if (!requested || params.get("source") !== "imported") throw error;
+    if (requireBuiltin || !requested || params.get("source") !== "imported") throw error;
     catalogError = error;
   }
   const builtin = catalog?.find(item => item.key === requested);
+  // 更新確認から画面遷移までに掲載が終われば、別の予定を選ばず案内へ戻す。
+  if (requireBuiltin && !builtin) return null;
   const record = requested && !builtin
     ? EventLibrary.readImportedEvent(requested, { forDisplay: true })
     : null;
@@ -281,6 +283,7 @@ async function loadSelectedEvent() {
     if (bodyError) {
       // 一覧と本文の取得の間に切り替わった場合、同じ収録の新しいパスを一度だけ試す。
       const refreshed = (await EventLibrary.loadCatalog()).find(item => item.key === selectedEvent.key);
+      if (requireBuiltin && !refreshed) return null;
       if (!refreshed || new URL(refreshed.dataUrl, document.baseURI).href ===
           new URL(selectedEvent.dataUrl, document.baseURI).href) throw bodyError;
       body = await fetchEventBody(refreshed);
@@ -409,8 +412,10 @@ function createStages(stages) {
   return result;
 }
 
-export async function initData() {
-  const { event, artists, stages, schedule } = await loadSelectedEvent();
+export async function initData(requireBuiltin = false) {
+  const data = await loadSelectedEvent(requireBuiltin);
+  if (!data) return false;
+  const { event, artists, stages, schedule } = data;
   document.title = `${event.name} マイタイテ`;
   const range = event.timeRange ?? { start: "10:00", end: "22:00" };
   state.eventStartMinute = timeToMinutes(range.start);
@@ -430,4 +435,5 @@ export async function initData() {
   restorePersonalEntries();
   restoreSelections();
   rebuildSchedule();
+  return true;
 }

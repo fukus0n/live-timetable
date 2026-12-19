@@ -172,14 +172,18 @@ self.addEventListener("message", event => {
   const port = event.ports[0];
   if (!port || !["GET_OFFLINE_STATUS", "REFRESH_OFFLINE_CACHE"].includes(type)) return;
   event.waitUntil((async () => {
-    const shell = await caches.open(SHELL);
+    const refreshing = type === "REFRESH_OFFLINE_CACHE";
     let result = {};
-    if (type === "REFRESH_OFFLINE_CACHE") {
-      updating ??= refresh(shell).finally(() => { updating = null; });
+    if (refreshing) {
+      updating ??= caches.open(SHELL).then(refresh).finally(() => { updating = null; });
       result = await updating;
     }
-    const displayedEvent = result.networkCheckSucceeded ? event.data.displayedEvent : null;
-    port.postMessage({ ...await inspectCache(shell, displayedEvent), ...result });
+    const shell = await caches.open(SHELL);
+    // 反映操作では、次の有効世代が未確定の間に旧世代との一致を返さない。
+    const displayedEvent = !refreshing && updating ? undefined : event.data.displayedEvent;
+    const status = await inspectCache(shell, displayedEvent);
+    if (!refreshing && updating) status.eventComparison = undefined;
+    port.postMessage({ ...status, ...result });
   })().catch(error => {
     console.warn(error);
     port.postMessage(null);
@@ -192,6 +196,7 @@ self.addEventListener("fetch", event => {
   if (request.method !== "GET" || !request.url.startsWith(SCOPE)) return;
   const path = new URL(request.url);
   path.search = "";
+  path.hash = "";
   const target = path.href === SCOPE ? url("./index.html") : path.href;
   const isData = target.startsWith(url("./data/"));
   if (!isData && !SHELL_FILES.includes(target)) return;
