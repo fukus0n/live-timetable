@@ -8985,7 +8985,8 @@ for (const scenario of ["旧名の再利用", "旧世代の削除失敗", "同�
         await update(added);
         serve(); // 競合後にネットへ逃げると、収録との重複を見落とす。
       });
-      if (editing) await page.locator("#alert-text").waitFor();
+      const expected = again ? /重複を確認できない/ : /重複して/;
+      if (editing) await page.locator("#alert-text").filter({ hasText: expected }).waitFor();
       else await page.locator("#import-message").filter({ hasText: "削除" }).waitFor();
       if (held) {
         await held.fulfill({ status: 503 });
@@ -8995,7 +8996,7 @@ for (const scenario of ["旧名の再利用", "旧世代の削除失敗", "同�
       }
       await imported.checkStorage(page, imported.originalRaw);
       const message = page.locator(editing ? "#alert-text" : "#import-message");
-      assert.match(await message.textContent(), again ? /重複を確認できない/ : /重複して/);
+      assert.match(await message.textContent(), expected);
       if (editing) assert.equal(await act.locator(".fa-star").count(), 1);
     });
   }
@@ -9016,7 +9017,7 @@ for (const action of ["★変更", "明示削除"]) {
     else await imported.confirm(page, true, true);
     await duringMatch(() => update(added));
     if (editing) {
-      await page.locator("#alert-text").waitFor();
+      await page.locator("#alert-text").filter({ hasText: "重複して" }).waitFor();
       assert.match(await page.locator("#alert-text").textContent(), /重複して/);
       await imported.checkStorage(page, imported.originalRaw);
       await update();
