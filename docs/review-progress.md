@@ -6,13 +6,13 @@
 
 複数工程を続けて進める場合は[統括チャットの開始・再開手順](review-coordinator.md)を使います。統括が担当ごとの完了報告と成果物を確認し、この表と統括メモを更新します。
 
-- 次の作業　14 `common-ui` の④修正。[T-009](reviews/common-ui/tickets/T-009.md) 出演者のキーボード操作
+- 次の作業　14追加分をmainに反映
 - 承認範囲　調査14終了まで、既存仕様で確認できた不具合の局所修正と回帰テストを進める。2026-12-17に同キー衝突・取込削除、旧★・未照合値・旧調整の一括解除、複数タブ競合の方針を承認。[合意した保存方針](reviews/local-storage/03-ticket-list.md#合意した保存方針)。2026-12-18に[07 F-004・005](reviews/timeline-clock/02-findings.md)の方針を決定。リストから表への切替は自動移動を追加しない。調査11で保存原文を保持し当日外になる調整だけ表示計算から除外して案内する。当日内の前倒しは有効。 2026-12-18に08 [T-003](reviews/selection/tickets/T-003.md)を承認。通常操作では旧★を残し、専用の移動・解除が保存に成功した場合だけ対象の旧★を消す。移動先の★は旧値と現行値の多い方を採用する。 2026-12-18に10 [F-005](reviews/artists/02-findings.md)を承認。出演者一覧・詳細で重複する枠だけ曜日とステージ正式名を表示し、同じならキー等を添える。通常の表示は維持する。 調査11 [F-004・005](reviews/adjustments/04-final-review.md#回答待ちと残る範囲) を承認。除外中の枠を含む一括移動は範囲全体を止め、個別再指定・解除を案内して保存値を保つ。ステージ範囲の選択欄は同時刻・同名時だけ終了時刻を加え、必要なら出演者キーを表示する。
 - 追加承認　調査14後に4件の推奨案を承認。12 T-003 は1分単位の入力と可能な範囲で5分刻みの初期値。13 T-005 は更新時に表示中の収録を維持し、掲載終了時は理由と一覧リンクを示し自動遷移しない。14 F-008 は出演者詳細・一覧と詳細の★に Enter・Space、★変更後の同枠復帰、Escape は維持。14 F-009 は起動失敗画面に一覧リンクを表示し背景を無効化。4件の更新は最後に版40→41でまとめて検証する。
 - 未回答事項　今回の4件はなし。破損原文の自動修復、旧調整の自動継承など、今回の合意に含まれない変更の扱い。必要になった時点で確認する
-- 直近の検証　13 T-005独立検証 全255件・追加6件合格。T-001試験の初期文言を先に読む事象は既存で5原文を維持
+- 直近の検証　版41追加⑤で全261件合格、失敗・中断・スキップ0。版40からの更新失敗・再試行、通信断で7資材と9原文、追加承認4件を確認
 - `develop` と `main` の修正コミット　調査01は両ブランチ共通で [T-002](reviews/data-validation/tickets/T-002.md) が `041b598`、[T-001](reviews/data-validation/tickets/T-001.md) が `762d92d`。調査02の [T-001](reviews/app-model/tickets/T-001.md) は `8bffdb3` / `d527aa1`。調査03は[修正8件の対応表](reviews/local-storage/04-final-review.md#修正コミット)を参照。版28のコミットは `88eec86` / `fdb518f`。調査04は[修正6件の対応表](reviews/event-library/04-final-review.md#修正コミット)を参照。版29は `f330bd2` / `37c68b5`。調査05は[修正4件の対応表](reviews/navigation-filter/04-final-review.md#修正コミット)を参照。版30は `6568295` / `936fd7a`。調査06は[修正4件の対応表](reviews/timeline-grid/04-final-review.md#修正コミット)を参照。版31は `baf26a5` / `96b59a7`。調査07は[修正4件の対応表](reviews/timeline-clock/04-final-review.md#修正コミット)を参照。版32は `05c45eb` / `b190397`。調査08は[修正4件の対応表](reviews/selection/04-final-review.md#修正コミット)を参照。版33は `60e029b` / `3ed8ce4`。調査09は[修正4件の対応表](reviews/my-schedule/04-final-review.md#修正コミット)を参照。版34は `a7fe2b1` / `1be4781`。調査10は[修正5件の対応表](reviews/artists/04-final-review.md#修正コミット)を参照。版35は `09c2b80` / `aa03dc8`。調査11は[修正9件の対応表](reviews/adjustments/04-final-review.md#修正コミット)を参照。版37は `92e7c38` / `bcab142`。調査12は[修正4件の対応表](reviews/personal/04-final-review.md#修正コミット)を参照。版38は `d236967` / `4f9d420`。調査13は[修正5件の対応表](reviews/offline/04-final-review.md#修正コミット)を参照。版39は `d47e5e0` / `210bfe0`。調査14は[修正8件の対応表](reviews/common-ui/04-final-review.md#修正コミット)を参照。版40は `7e270ef` / `f9e234b`
-- 作業中の担当　14 `tt-developer`（GPT-6.2 Sol / High）
+- 作業中の担当　統括
 
 ## 1工程ずつ実行する場合
 
@@ -35,7 +35,7 @@
 | 11 | 出演枠・ステージの時刻調整と中止 | `adjustments` | F-01、F-02 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/adjustments/01-investigation.md)、`tt-analyst` [②分析](reviews/adjustments/02-findings.md)、`tt-planner` [③チケット一覧](reviews/adjustments/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/adjustments/04-final-review.md)。9件合格、両ブランチに反映済み |
 | 12 | 手入力予定・予定メモ | `personal` | G-01、G-02 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/personal/01-investigation.md)、`tt-analyst` [②分析](reviews/personal/02-findings.md)、`tt-planner` [③チケット一覧](reviews/personal/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/personal/04-final-review.md)。4件合格、両ブランチに反映済み |
 | 13 | オフライン起動・データ更新・復旧 | `offline` | H-01、H-02、H-03 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/offline/01-investigation.md)、`tt-analyst` [②分析](reviews/offline/02-findings.md)、`tt-planner` [③チケット一覧](reviews/offline/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/offline/04-final-review.md)。5件合格、両ブランチに反映済み |
-| 14 | 共通UI・操作性・レスポンシブ表示 | `common-ui` | I-02、I-03 | 済 | 済 | 済 | 進 8/11 | 済 8件 | `tt-investigator` [①調査](reviews/common-ui/01-investigation.md)、`tt-analyst` [②分析](reviews/common-ui/02-findings.md)、`tt-planner` [③チケット一覧](reviews/common-ui/03-ticket-list.md)。[T-009](reviews/common-ui/tickets/T-009.md) 出演者のキーボード操作 |
+| 14 | 共通UI・操作性・レスポンシブ表示 | `common-ui` | I-02、I-03 | 済 | 済 | 済 | 済 | 済 | `tt-investigator` [①調査](reviews/common-ui/01-investigation.md)、`tt-analyst` [②分析](reviews/common-ui/02-findings.md)、`tt-planner` [③チケット一覧](reviews/common-ui/03-ticket-list.md)、`tt-reviewer` [⑤レビュー](reviews/common-ui/04-final-review.md)。12件合格、追加分をdevelopに反映済み |
 
 ## 状態と成果物
 
