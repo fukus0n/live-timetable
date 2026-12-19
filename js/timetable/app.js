@@ -39,6 +39,8 @@ import {
   setOfflinePreparationState,
   checkEventUpdates,
   reloadUpdatedEventData,
+  consumeUpdateNavigation,
+  ENDED_EVENT_MESSAGE,
 } from "./offline-ui.js";
 
 const DAY_BUTTON_BASE =
@@ -139,7 +141,18 @@ function renderCurrentView() {
 window.__morimoriStartupStarted = true;
 async function startTimetable() {
   try {
-    await initData();
+    const applyingUpdate = consumeUpdateNavigation();
+    if (!await initData(applyingUpdate)) {
+      const panel = $("data-load-error");
+      panel.setAttribute("role", "alert");
+      panel.classList.add("flex-col", "gap-3");
+      const list = document.createElement("a");
+      list.href = "./events.html";
+      list.className = "rounded bg-purple-600 px-3 py-2 text-white hover:bg-purple-700";
+      list.textContent = "イベント一覧";
+      panel.replaceChildren(ENDED_EVENT_MESSAGE, list);
+      return;
+    }
     renderLegacySelectionNotice();
     renderOutOfDayAdjustmentNotice();
     bindControls();
@@ -156,7 +169,7 @@ async function startTimetable() {
     updateTimeAxis();
     renderCurrentView();
     $("data-load-error").style.display = "none";
-    initializeOfflineSupport();
+    initializeOfflineSupport({ applyingUpdate });
   } catch (error) {
     console.error("アプリの初期化に失敗しました:", error);
     setOfflinePreparationState(
