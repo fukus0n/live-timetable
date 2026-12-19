@@ -3,10 +3,14 @@ import { state, cancelPendingSettingChange } from "./model.js";
 import { toggleActSelect } from "./selection.js";
 
 let closeTimer;
+let directoryOpener;
+const stageCategoryNames = { live: "ライブ", tokuten: "特典会", ennichi: "縁日", manual: "手入力" };
 
-export function showArtistDetailModal(groupId) {
+export function showArtistDetailModal(groupId, opener) {
   if (isModalOpen()) return;
   cancelPendingSettingChange();
+  directoryOpener = opener?.dataset.artistId;
+  opener?.focus({ preventScroll: true });
   const artist = state.artists.get(groupId);
   const name = artist.name;
   $("modal-artist-name").innerText = artist.note
@@ -28,8 +32,25 @@ export function closeArtistDetailModal() {
   modal.firstElementChild.classList.add("scale-95");
   clearTimeout(closeTimer);
   closeTimer = setTimeout(() => {
-    hideModal(modal, $(`tab-${state.activeTab}`));
+    const replacement = directoryOpener && state.activeTab === "list"
+      ? $("artist-directory").querySelector(artistSelector(directoryOpener))
+      : null;
+    hideModal(modal, replacement ?? $(`tab-${state.activeTab}`));
   }, 150);
+}
+
+function artistSelector(groupId) {
+  return `button[data-artist-id="${CSS.escape(groupId)}"]`;
+}
+
+function captureArtistFocus(container) {
+  // 保存応答の時点で操作中のボタンを復帰する。別の場所に移ったフォーカスは残す。
+  const active = document.activeElement;
+  if (!container.contains(active)) return;
+  const { artistId, actId } = active.dataset;
+  if (!artistId && !actId) return;
+  const selector = artistId ? artistSelector(artistId) : `button[data-act-id="${CSS.escape(actId)}"]`;
+  return () => container.querySelector(selector)?.focus({ preventScroll: true });
 }
 
 function duplicateLabels(keys) {
@@ -73,8 +94,15 @@ function getScheduleLabels(acts, isDetail) {
   });
 }
 
+function starActionLabel(artistName, { act, stage, start, end, identifier, dayLabel }, level) {
+  const status = act.isCancelled ? "、中止" : act.isTimeAdjusted ? "、時刻変更" : "";
+  const source = identifier ? `、${identifier}` : "";
+  return `${artistName} ${dayLabel} ${stageCategoryNames[stage.category]} ${stage.name}${source} ${start}〜${end}の★を切り替え（現在 ${["未選択", "★", "★★"][level]}${status}）`;
+}
+
 function renderModalScheduleList(groupId) {
   const listContainer = $("modal-schedule-list");
+  const restoreFocus = captureArtistFocus(listContainer);
   listContainer.innerHTML = "";
 
   const allActs = Object.values(state.schedulesByDay).flat()
@@ -89,13 +117,13 @@ function renderModalScheduleList(groupId) {
       return dayOrderA - dayOrderB || a.startMin - b.startMin;
     });
 
-  getScheduleLabels(allActs, true).forEach(({ act, stage, start, end, expanded, identifier, dayLabel, stageName }) => {
+  const artistName = state.artists.get(groupId).name;
+  getScheduleLabels(allActs, true).forEach(label => {
+    const { act, stage, start, end, expanded, identifier, dayLabel, stageName } = label;
     const level = state.selectedActMap.get(act.id) || 0;
     const isOtherDay = act.dayKey !== state.currentDay;
     const item = document.createElement("div");
     item.className = `p-3 rounded-xl border flex items-center justify-between gap-3 transition-all cursor-pointer ${level > 0 ? "bg-amber-50 border-amber-300" : "bg-slate-50 border-slate-100 hover:bg-slate-100/80"} ${isOtherDay ? "opacity-60 grayscale" : ""}`;
-    item.onclick = () => toggleActSelect(act.id, () => renderModalScheduleList(groupId));
-
     const icon = getStageIcon(stage.category);
     const stars =
       level === 2
@@ -127,12 +155,18 @@ function renderModalScheduleList(groupId) {
         ${sourceLabel}
       </div>
     </div>
-    <div class="h-8 min-w-[32px] rounded-full border flex items-center justify-center transition-all shrink-0 pointer-events-none ${btnClass}">
-      <div class="flex items-center justify-center">${stars}</div>
-    </div>
+    <button type="button" data-act-id="${escapeHtml(act.id)}" aria-label="${escapeHtml(starActionLabel(artistName, label, level))}" class="h-8 min-w-[32px] rounded-full border flex items-center justify-center transition-all shrink-0 cursor-pointer ${btnClass}">
+      <span class="flex items-center justify-center" aria-hidden="true">${stars}</span>
+    </button>
   `;
+    const star = item.querySelector("button");
+    item.onclick = event => {
+      if (!star.contains(event.target)) star.focus({ preventScroll: true });
+      toggleActSelect(act.id, () => renderModalScheduleList(groupId));
+    };
     listContainer.appendChild(item);
   });
+  restoreFocus?.();
 }
 
 function getArtistDirectoryGroup(artist) {
@@ -166,6 +200,7 @@ function getArtistDirectoryGroup(artist) {
 
 export function renderArtistDirectory() {
   const container = $("artist-directory");
+  const restoreFocus = captureArtistFocus(container);
   container.innerHTML = "";
   const query = $("artist-search").value.trim().toLowerCase();
   $("search-clear-btn").classList.toggle("hidden", !query);
@@ -233,7 +268,8 @@ export function renderArtistDirectory() {
       const isAnySelected = levels.some((x) => x > 0);
 
       const summaryHTML = getScheduleLabels(acts, false)
-        .map(({ act, stage, start, end, expanded, identifier, dayLabel, stageName }) => {
+        .map(label => {
+          const { act, stage, start, end, expanded, identifier, dayLabel, stageName } = label;
           const level = state.selectedActMap.get(act.id) || 0;
           const borderClass =
             level === 2
@@ -243,7 +279,7 @@ export function renderArtistDirectory() {
                 : "border-slate-200/50 font-bold";
           const indicator =
             level === 2
-              ? `<div class="flex shrink-0"><i class="fa-solid fa-star text-amber-500 text-[8px] animate-pulse"></i><i class="fa-solid fa-star text-amber-500 text-[8px] animate-pulse ml-px"></i></div>`
+              ? `<span class="flex shrink-0"><i class="fa-solid fa-star text-amber-500 text-[8px] animate-pulse"></i><i class="fa-solid fa-star text-amber-500 text-[8px] animate-pulse ml-px"></i></span>`
               : level === 1
                 ? `<i class="fa-solid fa-star text-amber-500 text-[8.5px] shrink-0"></i>`
                 : `<span class="w-1.5 h-1.5 rounded-full border border-current bg-transparent shrink-0"></span>`;
@@ -258,8 +294,7 @@ export function renderArtistDirectory() {
             ? `<span class="min-w-0 leading-tight" style="overflow-wrap: anywhere"><span class="block">[${dayLabel}] ${icon} ${escapeHtml(stageName)}</span>${sourceLabel}</span>`
             : `<span class="min-w-0 leading-tight" style="overflow-wrap: anywhere">${icon}${escapeHtml(stageName)}</span>`;
 
-          // バッジタップでその出番だけトグル
-          return `<span data-act-id="${act.id}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] leading-none ${stage.bg} ${stage.text} border ${borderClass} ${act.isCancelled ? "opacity-60" : ""} mr-1 mt-1 shrink-0 max-w-full cursor-pointer hover:brightness-95 transition-all">${indicator}${stageLabel}<span class="font-outfit shrink-0">${start}〜${end}</span>${scheduleStatus}</span>`;
+          return `<button type="button" data-act-id="${escapeHtml(act.id)}" aria-label="${escapeHtml(starActionLabel(name, label, level))}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8.5px] leading-none ${stage.bg} ${stage.text} border ${borderClass} ${act.isCancelled ? "opacity-60" : ""} mr-1 mt-1 shrink-0 max-w-full text-left cursor-pointer hover:brightness-95 transition-all">${indicator}${stageLabel}<span class="font-outfit shrink-0">${start}〜${end}</span>${scheduleStatus}</button>`;
         })
         .join("");
 
@@ -272,15 +307,30 @@ export function renderArtistDirectory() {
       const row = document.createElement("div");
       row.className =
         "py-2 px-1 hover:bg-slate-50 flex items-center justify-between gap-3 cursor-pointer transition-colors active:bg-slate-100";
-      row.onclick = (event) => {
-        const badge = event.target.closest("[data-act-id]");
-        if (badge) toggleActSelect(badge.dataset.actId);
-        else showArtistDetailModal(groupId);
-      };
       const noteHTML = m.note
         ? `<div class="mt-0.5 text-[9px] leading-tight text-slate-500" style="overflow-wrap: anywhere">備考: ${escapeHtml(m.note)}</div>`
         : "";
-      row.innerHTML = `<div class="min-w-0 flex-1"><div class="text-[8px] text-slate-400 font-bold leading-none" style="overflow-wrap: anywhere">${escapeHtml(yomi)}</div><div class="text-xs font-black text-slate-800 mt-0.5 truncate flex items-center gap-1.5">${stars !== "" ? `<div class="flex shrink-0">${stars}</div>` : ""}<span class="truncate">${escapeHtml(name)}</span></div>${noteHTML}<div class="flex flex-wrap items-center mt-0.5 max-w-full">${summaryHTML}</div></div><div class="flex items-center gap-1.5 text-right shrink-0"><span class="text-[9px] font-bold px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded-full">出番 ${acts.length} 回</span><i class="fa-solid fa-chevron-right text-[9px] text-slate-300"></i></div>`;
+      const detailLabel = `${name}${m.note ? `（${m.note}）` : ""}の詳細を開く`;
+      row.innerHTML = `
+        <div class="min-w-0 flex-1">
+          <div class="text-[8px] text-slate-400 font-bold leading-none" style="overflow-wrap: anywhere">${escapeHtml(yomi)}</div>
+          <button type="button" data-artist-id="${escapeHtml(groupId)}" aria-label="${escapeHtml(detailLabel)}" class="text-xs font-black text-slate-800 mt-0.5 max-w-full rounded flex items-center gap-1.5 cursor-pointer">
+            ${stars ? `<span class="flex shrink-0" aria-hidden="true">${stars}</span>` : ""}
+            <span class="truncate">${escapeHtml(name)}</span>
+          </button>
+          ${noteHTML}
+          <div class="flex flex-wrap items-center mt-0.5 max-w-full">${summaryHTML}</div>
+        </div>
+        <div class="flex items-center gap-1.5 text-right shrink-0">
+          <span class="text-[9px] font-bold px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded-full">出番 ${acts.length} 回</span>
+          <i class="fa-solid fa-chevron-right text-[9px] text-slate-300"></i>
+        </div>`;
+      const opener = row.querySelector("button[data-artist-id]");
+      row.onclick = event => {
+        const badge = event.target.closest("button[data-act-id]");
+        if (badge) toggleActSelect(badge.dataset.actId);
+        else showArtistDetailModal(groupId, opener);
+      };
       wrapper.appendChild(row);
     });
     if (wrapper.hasChildNodes()) {
@@ -288,6 +338,7 @@ export function renderArtistDirectory() {
       container.appendChild(section);
     }
   });
+  restoreFocus?.();
 }
 
 export function clearArtistSearch() {

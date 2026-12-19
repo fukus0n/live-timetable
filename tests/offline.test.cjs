@@ -2949,7 +2949,7 @@ test("出演者の通常出番は長いステージ名でも時刻と★が収�
   const body = detail.locator("[data-dialog-body]");
   const schedule = detail.locator("#modal-schedule-list");
   const row = schedule.locator(":scope > div");
-  const star = row.locator(":scope > div").last();
+  const star = row.getByRole("button");
   const close = detail.getByRole("button", { name: "閉じる", exact: true }).first();
   const storageKey = `gg_fes_acts_${data.event.key}`;
   const checkSaved = async level => {
@@ -3141,6 +3141,145 @@ test("出演者の出番は表示が重なる枠だけ曜日とステージ正�
     JSON.stringify(data));
 });
 
+test("出演者のキーボード操作で詳細を開き、一覧と詳細の同じ出番に戻る", async t => {
+  const data = rangeEvent("artist-keyboard", null);
+  const artistName = "出演者A";
+  const stageName = "WA".repeat(24);
+  data.artists = [
+    { key: "artist-a", name: artistName, yomi: "あ" },
+    { key: "artist-b", name: "出演者B", yomi: "い" },
+  ];
+  data.stages = [
+    { key: "main-stage", name: stageName, category: "live" },
+    { key: "another-stage", name: stageName, category: "live" },
+  ];
+  const slot = (artistKey, start, end) => ({ artistKey, start, end });
+  data.event.days.push({ key: "day2", date: { day: 1, weekday: "日" } });
+  data.schedule = {
+    day1: {
+      "main-stage": [slot("artist-a", "10:00", "10:25"), slot("artist-a", "11:00", "11:25"),
+        slot("artist-b", "12:00", "12:25")],
+      "another-stage": [slot("artist-a", "10:00", "10:25")],
+    },
+    day2: { "main-stage": [slot("artist-a", "10:00", "10:25")] },
+  };
+  assert.deepEqual(EventValidation.validate(data), []);
+  const { page } = await rangePage(t, new Map());
+  await page.setViewportSize({ width: 320, height: 640 });
+  await importEvent(page, data);
+  await page.locator("#imported-events a").click();
+  await checkTimetable(page, data);
+  const ids = ["day1:main-stage:artist-a:10:00", "day1:another-stage:artist-a:10:00",
+    "day1:main-stage:artist-a:11:00", "day2:main-stage:artist-a:10:00"];
+  const adjustment = "day1:main-stage:artist-a:11:0:11:25";
+  await page.evaluate(([key, adjustment]) => localStorage.setItem(`morimori_adjustments_${key}`,
+    JSON.stringify({ acts: { [adjustment]: { cancelled: true } }, stages: {} })), [data.event.key, adjustment]);
+  await page.reload();
+  await checkTimetable(page, data);
+
+  const directory = page.locator("#artist-directory");
+  const modal = page.locator("#artist-detail-modal");
+  const schedule = page.locator("#modal-schedule-list");
+  const search = page.locator("#artist-search");
+  const alert = page.locator("#custom-alert");
+  const opener = directory.getByRole("button", { name: `${artistName}の詳細を開く`, exact: true });
+  const nextOpener = directory.getByRole("button", { name: "出演者Bの詳細を開く", exact: true });
+  const close = modal.locator("button[aria-label=閉じる]");
+  const star = (scope, id) => scope.locator(`button[data-act-id="${id}"]`);
+  const press = key => page.keyboard.press(key);
+  const checkFocus = async control => {
+    assert.equal(await control.count(), 1, "対象のネイティブボタンが1つある");
+    assert.deepEqual(await control.evaluate(el => ({
+      active: el === document.activeElement,
+      outlined: el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none",
+    })), { active: true, outlined: true });
+  };
+  const checkSelected = expected => page.waitForFunction(([key, selected]) => {
+    const actual = JSON.parse(localStorage.getItem(`gg_fes_acts_${key}`)) || {};
+    return Object.keys(actual).length === Object.keys(selected).length &&
+      Object.entries(selected).every(([id, level]) => actual[id] === level);
+  }, [data.event.key, expected]);
+  const changeStar = async (scope, id, key, expected) => {
+    const control = star(scope, id);
+    const before = await scope.evaluate(el => el.scrollTop);
+    await press(key);
+    await checkSelected(expected);
+    await checkFocus(control);
+    assert.equal(await scope.evaluate(el => el.scrollTop), before);
+    assert.equal(await control.locator(".fa-star").count(), expected[id] || 0);
+    assert.equal(await modal.isVisible(), scope === schedule);
+    assert.equal(await scope.evaluate(el => el.clientWidth >= el.scrollWidth), true);
+  };
+
+  await page.locator("#tab-list").click();
+  await search.fill("出演者");
+  for (let i = 0; i < 5 && !await opener.evaluateAll(els => els.includes(document.activeElement)); i++) {
+    await press("Tab");
+  }
+  await checkFocus(opener);
+  for (const control of [...ids.slice(0, 3).map(id => star(directory, id)), nextOpener]) {
+    await press("Tab");
+    await checkFocus(control);
+  }
+  for (const id of ids.slice(0, 3).reverse()) {
+    await press("Shift+Tab");
+    await checkFocus(star(directory, id));
+  }
+  assert.equal(await directory.getByRole("button", { name: /当初 10:00.*未選択/ }).count(), 2);
+  await press("Shift+Tab");
+  await checkFocus(opener);
+  await press("Enter");
+  await checkFocus(close);
+  await press("Escape");
+  await checkFocus(close);
+  assert.equal(await page.locator("main").evaluate(el => el.inert), true);
+  await press("Enter");
+  await modal.waitFor({ state: "hidden" });
+  await checkFocus(opener);
+
+  await press("Tab");
+  const first = ids[0];
+  const duplicate = ids[1];
+  await changeStar(directory, first, "Space", { [first]: 1 });
+  await changeStar(directory, first, "Enter", { [first]: 2 });
+  await changeStar(directory, first, "Space", {});
+  await press("Tab");
+  await checkFocus(star(directory, duplicate));
+  await changeStar(directory, duplicate, "Enter", { [duplicate]: 1 });
+  await press("Tab");
+  await checkFocus(star(directory, ids[2]));
+  await press("Space");
+  assert.match(await alert.innerText(), /中止された出演枠/);
+  await checkSelected({ [duplicate]: 1 });
+  await checkFocus(star(directory, ids[2]));
+  await alert.getByRole("button", { name: "閉じる" }).click();
+  for (let i = 0; i < 3; i++) await press("Shift+Tab");
+  await checkFocus(opener);
+  await press("Space");
+  await checkFocus(close);
+  for (const id of ids) {
+    await press("Tab");
+    await checkFocus(star(schedule, id));
+  }
+  const otherDay = ids[3];
+  await changeStar(schedule, otherDay, "Enter", { [duplicate]: 1, [otherDay]: 1 });
+  await changeStar(schedule, otherDay, "Space", { [duplicate]: 1, [otherDay]: 2 });
+  await changeStar(schedule, otherDay, "Enter", { [duplicate]: 1 });
+  await changeStar(schedule, otherDay, "Space", { [duplicate]: 1, [otherDay]: 1 });
+  await press("Tab");
+  await checkFocus(modal.getByRole("button", { name: "閉じる", exact: true }).last());
+  await press("Space");
+  await modal.waitFor({ state: "hidden" });
+  await checkFocus(opener);
+
+  await page.reload();
+  await checkTimetable(page, data);
+  await checkSelected({ [duplicate]: 1, [otherDay]: 1 });
+  await page.locator("#tab-list").click();
+  await opener.click();
+  assert.deepEqual(await Promise.all(ids.map(id => star(schedule, id).locator(".fa-star").count())), [0, 1, 0, 1]);
+});
+
 test("出演者の出番は正式名と曜日が同じ調整枠も320pxで区別できる", async t => {
   const data = rangeEvent("artist-slot-keys", null);
   const name = `MUSIC | &copycat ${"LONGSTAGENAME".repeat(5)} STAGE`;
@@ -3224,7 +3363,7 @@ test("出演者の出番は正式名と曜日が同じ調整枠も320pxで区別
       await assertContained(schedule, row.getByText(label, { exact: !["[1日(土)]", name].includes(label) }));
     }
     await assertContained(schedule, row.getByText("当初", { exact: false }));
-    await assertContained(schedule, row.locator(":scope > div").last());
+    await assertContained(schedule, row.getByRole("button"));
   }
   await assertContained(schedule, original.getByText("[1日(土)] 中止", { exact: true }));
   await assertContained(schedule, adjusted.getByText("[1日(土)] 変更", { exact: true }));
@@ -6503,7 +6642,7 @@ test("出演者詳細は長い見出しでも時刻・★・閉じる操作が�
   const listTab = page.locator("#tab-list");
   const directory = page.locator("#artist-directory");
   const row = modal.locator("#modal-schedule-list > div");
-  const star = row.locator(":scope > div").last();
+  const star = row.getByRole("button");
   const open = async (name, start, end, width) => {
     await directory.getByText(name, { exact: true }).click();
     await body.and(modal.locator(".scale-100")).waitFor();
@@ -6520,9 +6659,8 @@ test("出演者詳細は長い見出しでも時刻・★・閉じる操作が�
       assert.ok(rect.y >= bounds.y && rect.y + rect.height <= bounds.y + bounds.height);
     }
   };
-  const selectAndClose = async (eventKey, actId) => {
+  const selectAndClose = async (eventKey, actId, artistName) => {
     const { x, y, width, height } = await star.boundingBox();
-    // ★の表示部分はポインターを透過し、出番行がクリックを受け取る。
     await page.mouse.click(x + width / 2, y + height / 2);
     await star.locator(".fa-star").waitFor();
     assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(`gg_fes_acts_${key}`)), eventKey), {
@@ -6530,15 +6668,17 @@ test("出演者詳細は長い見出しでも時刻・★・閉じる操作が�
     });
     await close.click();
     await modal.waitFor({ state: "hidden" });
-    assert.equal(await listTab.evaluate(el => el === document.activeElement), true);
+    const opener = directory.getByRole("button", { name: `${artistName}の詳細を開く`, exact: true });
+    assert.equal(await opener.evaluate(el => el === document.activeElement), true);
   };
 
   await page.setViewportSize({ width: 320, height: 667 });
   await page.goto(base + "?event=tif-2016");
   await listTab.click();
   await page.locator("#artist-search").fill("グローバルライブ");
-  await open("TOKYO IDOL PROJECT × Tokyo Girls’ Update ～グローバルライブ～", "13:05", "14:05", 288);
-  await selectAndClose("tif-2016", "day1:ship-stage:tif16-024:13:05");
+  const collectedName = "TOKYO IDOL PROJECT × Tokyo Girls’ Update ～グローバルライブ～";
+  await open(collectedName, "13:05", "14:05", 288);
+  await selectAndClose("tif-2016", "day1:ship-stage:tif16-024:13:05", collectedName);
 
   const data = json(template);
   data.artists[0].note = "取込データの長い備考".repeat(40);
@@ -6554,7 +6694,7 @@ test("出演者詳細は長い見出しでも時刻・★・閉じる操作が�
   await modal.waitFor({ state: "hidden" });
   await listTab.focus();
   await open(data.artists[1].name, "11:00", "11:25", 384);
-  await selectAndClose(data.event.key, "day1:main-stage:artist-b:11:00");
+  await selectAndClose(data.event.key, "day1:main-stage:artist-b:11:00", data.artists[1].name);
 });
 
 test("モーダルの操作中は日付・タブ・モード・調整に移れず、閉じると操作位置が戻る", async t => {
@@ -6563,6 +6703,8 @@ test("モーダルの操作中は日付・タブ・モード・調整に移れ�
   const stage = page.locator("#stage-columns").getByRole("button", { name: "調整", exact: true });
   const checkModal = async (id, initial, close, restored) => {
     const modal = page.locator("#" + id);
+    assert.equal(await modal.locator(initial).evaluate(el => el === document.activeElement), true, id);
+    await page.keyboard.press("Escape");
     assert.equal(await modal.locator(initial).evaluate(el => el === document.activeElement), true, id);
     // 実際にTab順を両方向にたどり、背面と非表示の通知に入らないことを確認する。
     const background = "header, nav, #schedule-mode-switcher, main, #custom-alert";
@@ -6605,8 +6747,9 @@ test("モーダルの操作中は日付・タブ・モード・調整に移れ�
   assert.match(await page.locator("#stage-adjustment-title").innerText(), /^2日/);
   await page.locator("button[data-action=closeStageAdjustment]").click();
   await page.locator("#tab-list").click();
-  await page.locator("#artist-directory").getByText("出演者名", { exact: true }).click();
-  await checkModal("artist-detail-modal", "button[aria-label=閉じる]", "button:text-is('閉じる')", page.locator("#tab-list"));
+  const artistOpener = page.locator("#artist-directory button[data-artist-id=artist-a]");
+  await artistOpener.click();
+  await checkModal("artist-detail-modal", "button[aria-label=閉じる]", "button:text-is('閉じる')", artistOpener);
   for (const { tab, add } of Object.values(personalViews)) {
     await page.locator(tab).click();
     const button = page.getByRole("button", { name: add, exact: true });
@@ -6777,7 +6920,7 @@ for (const [label, artistName] of [
 
     const badge = directory.locator(`[data-act-id="${actId}"]`);
     const search = page.locator("#artist-search");
-    await checkDismissal(badge, search, 1, "keyboard");
+    await checkDismissal(badge, badge, 1, "keyboard");
     await checkDismissal(badge, search, 2, "touch");
     await checkDismissal(badge, search, 0, "touch");
 
@@ -8487,6 +8630,58 @@ test("同キー保護は応答逆転で旧操作を破棄し、出演者詳細�
   assert.match(await page.locator("#alert-text").innerText(), collisionAction);
   assert.equal(await item.locator(".fa-star").count(), 1);
   assert.deepEqual(await stored(), both);
+});
+
+test("出演者のキーボード操作は★の保存待ちに移動したフォーカスを奪わない", async t => {
+  const { page, stored, release } = await delayedSettingPage(t);
+  const directory = page.locator("#artist-directory");
+  const modal = page.locator("#artist-detail-modal");
+  const schedule = modal.locator("#modal-schedule-list");
+  const close = modal.locator("button[aria-label=閉じる]");
+  const opener = directory.getByRole("button", { name: /^出演者名.*の詳細を開く$/ });
+  const star = (scope, start) => scope.locator(`button[data-act-id="day1:main-stage:artist-a:${start}"]`);
+  const checkFocus = async control => assert.equal(await control.evaluate(el => el === document.activeElement), true);
+  const press = key => page.keyboard.press(key);
+  await page.locator("#tab-list").click();
+  await opener.focus();
+  await press("Tab");
+  await checkFocus(star(directory, "10:00"));
+  await press("Enter");
+  await press("Tab");
+  await checkFocus(star(directory, "11:00"));
+  await release();
+  await star(directory, "10:00").locator(".fa-star").waitFor();
+  await checkFocus(star(directory, "11:00"));
+  assert.deepEqual(JSON.parse((await stored()).gg_fes_acts_pending), { "day1:main-stage:artist-a:10:00": 1 });
+
+  await opener.press("Space");
+  await press("Tab");
+  await checkFocus(star(schedule, "10:00"));
+  await press("Space");
+  await press("Tab");
+  await checkFocus(star(schedule, "11:00"));
+  await release();
+  await star(schedule, "10:00").locator(".fa-star").nth(1).waitFor();
+  await checkFocus(star(schedule, "11:00"));
+
+  await press("Enter");
+  await release(0, true);
+  assert.match(await page.locator("#alert-text").innerText(), collisionAction);
+  await checkFocus(star(schedule, "11:00"));
+  assert.equal(await star(schedule, "11:00").locator(".fa-star").count(), 0);
+  const beforeClose = await stored();
+  assert.deepEqual(JSON.parse(beforeClose.gg_fes_acts_pending), { "day1:main-stage:artist-a:10:00": 2 });
+
+  await press("Space");
+  await close.press("Enter");
+  await modal.waitFor({ state: "hidden" });
+  await checkFocus(opener);
+  await press("Enter");
+  await checkFocus(close);
+  await release();
+  await checkFocus(close);
+  assert.equal(await star(schedule, "11:00").locator(".fa-star").count(), 0);
+  assert.deepEqual(await stored(), beforeClose);
 });
 
 test("同キー保護はオフラインの有効カタログと別タブの収録更新を反映し、重複解消後に再試行できる", async t => {
