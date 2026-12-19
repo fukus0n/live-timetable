@@ -9305,3 +9305,10 @@ test("版39からの更新失敗時は旧版を維持し、再試行後はオフ
     "js/timetable/artists.js", "js/timetable/ui.js", "assets/css/timetable.css",
   ]);
 });
+
+test("版40からの更新失敗時は旧版を維持し、再試行後はオフラインで個人予定・収録更新・出演者・起動復旧の新版を使う", async t => {
+  await checkShellUpgrade(t, 40, [
+    "index.html", "js/timetable/app.js", "js/timetable/artists.js", "js/timetable/model.js",
+    "js/timetable/offline-ui.js", "js/timetable/ui.js", "assets/css/timetable.css",
+  ]);
+});
